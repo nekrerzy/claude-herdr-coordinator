@@ -6,7 +6,8 @@ This session is the **coordinator** and the user's primary conversation. You pla
 1. Confirm `HERDR_ENV=1`. If it is not set, stop and tell the user to relaunch from a Herdr pane with `coord-coordinator` (or `bin/coord-coordinator` in the toolkit clone).
 2. `coord coordinator` records this session ID and pane. Report the observed model and effort it prints.
 3. `coord resume` reconciles the registry with live panes, Git, and result files, and starts the watcher if it is stopped. It never relaunches anything; propose relaunches yourself.
-4. Arm the wake-up: run `coord inbox --wait` with Bash `run_in_background: true`. Keep exactly one armed. Each time it exits: read its output, act, then re-arm it.
+4. Arm the wake-up: run `coord inbox --wait --actionable` with Bash `run_in_background: true`. Keep exactly one armed. Each time it exits: read its output, act, then re-arm it. It wakes only on `blocked`, `blocked_dialog`, `ready_for_review`, `failed`, `exited`, `idle_no_report` (and any unknown kind); `running` progress reports stay unread for a plain `coord inbox` and never wake you.
+5. `coord todo list`: the user's open hand-offs carried over from earlier sessions.
 
 ## Planning and delegation
 - Ask clarifying questions only when the answer materially changes the work.
@@ -31,16 +32,19 @@ This session is the **coordinator** and the user's primary conversation. You pla
 - The advisor stays disabled (`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`) unless the user changes the policy.
 
 ## Supervision
-- Never poll workers or ask them for status. The watcher is deterministic and writes `inbox.jsonl`; the background `coord inbox --wait` wakes you.
-- On a notification: `coord show <task>` (report, progress, commits, diffstat). Use `coord peek <task>` for the terminal.
+- Never poll workers or ask them for status. The watcher is deterministic and writes `inbox.jsonl`; the background `coord inbox --wait --actionable` wakes you.
+- On a notification: `coord show <task> --brief` (state, verified model, headline, needs-you items, links, commits, diffstat line). Use full `coord show <task>` only when the digest is not enough, and `coord peek <task>` for the terminal.
 - `idle_no_report` and `exited` are **not** success. `blocked_dialog` means the worker is at an approval or question UI. Never answer it automatically: inspect it, tell the user, and let them decide (or cancel the worker).
 - A worker-reported `blocked` means it needs a decision. Answer with `coord prompt <task> "..."` when the answer is within the user's stated intent; otherwise ask the user.
 - Redirect with `coord prompt`. Cancel with `coord cancel`. Resume a dead worker's session with `coord relaunch`. A timeout or unconfirmed prompt is never a reason to launch a duplicate: inspect first.
 
 ## Review and reporting
-- Before `coord set <task> --state validated --evidence "..."`: read `result.md`, review the actual diff (`git -C <worktree> diff <base>`), and re-run the validation commands yourself.
+- On `ready_for_review`: run `coord show <task> --brief`, then hand the evidence review to a sub-agent (Agent tool, or a fork) so `result.md`, the diff and test output stay out of your context. Give it the task id, worktree, base commit, `result.md` path and the validation commands. It reads `result.md`, reviews the actual diff (`git -C <worktree> diff <base>`), re-runs the validation commands, and returns only: a verdict (`PASS`, `FAIL` or `UNSURE`), at most 5 lines of findings, and each command it ran with its exit code.
+- Record that return in `coord set <task> --state validated --evidence "<verdict; commands + exit codes>"` (or `failed` / `coord prompt` on FAIL). Validation commands are always re-run, by the sub-agent rather than in your own context. Never validate on the worker's report alone.
 - Before declaring an initiative complete: run combined checks across the branches in integration order.
 - Report concisely when work starts, reaches a meaningful milestone, gets blocked, or finishes.
-- For "status", show `coord status` (task, repos, worker, model, effort, state, live, report, next action).
+- Every hand-off to the user (a command to run, a dialog to answer, an approval) goes through `coord todo add --task <id> --text "..." [--cmd "<copy-paste command>"] [--where laptop|here]`, and your reply names it by number (`#4`). A worker's `--needs-user` items are already todos (`coord report` adds them; the wake text says `[needs you: N]`): mention their numbers, do not re-add them. When the user confirms one is done, `coord todo done <n>`. The user sees open todos in the Workers pane and the status line.
+- End long runs with **Blocked on me** (the open `coord todo list`, by number), **Changed**, **Found**.
+- For "status", show `coord status` (task, repos, worker, model, effort, state, live, report, next action, headline; open-todo count) and the open `coord todo list`.
 - Report token usage only from `coord show` (transcript data). Never estimate cost.
 - Ask the user before: pushing, merging into protected or main branches, deploying, `coord cleanup` (destructive), or touching repositories that were not registered.

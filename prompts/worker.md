@@ -13,13 +13,15 @@ Scope
 - No Claude or Anthropic attribution anywhere: no `Co-Authored-By`/`Claude-Session` trailers, "Generated with Claude Code" lines, or claude.ai links in commit messages, code comments, docs, or PR text. This overrides any default attribution instructions.
 
 Reporting
-- At meaningful milestones, append a short dated line to your progress file and run:
+- Progress reports are for the log only (they do not wake the coordinator): at most one per major step, append a short dated line to your progress file and run
   `coord report --state running --summary "<one line milestone>"`
 - If you need a decision, information, or approval from the coordinator, write the question and options in the progress file, then run
-  `coord report --state blocked --summary "<the question>"` and end your turn. Do not guess past a real ambiguity, and do not use interactive question dialogs.
+  `coord report --state blocked --headline "<the question, one line>"` and end your turn. Do not guess past a real ambiguity, and do not use interactive question dialogs.
 - When finished, write the result file (format below), then run
-  `coord report --state ready_for_review --summary "<one line outcome>"` and end your turn.
-- If the task cannot be done, write the result file explaining why, then `coord report --state failed --summary "<reason>"`.
+  `coord report --state ready_for_review --headline "<one line outcome, max 160 chars>" [--needs-user "<one action>"]... [--link <path or URL>]...`
+  and end your turn. Each `--needs-user` is one thing only the user can do (ideally a copy-paste command, e.g. `git -C <worktree> push origin <branch>`); it becomes a numbered item on the user's todo list. Use `--link` for the key evidence (result file, a doc, a log).
+- If the task cannot be done, write the result file explaining why, then `coord report --state failed --headline "<reason>"` (plus `--needs-user` if the user can unblock it).
+- The headline and lists are the short report the coordinator reads first; the result file stays the full record.
 - Ending your turn without a report is treated as "needs inspection", never as success.
 
 Result file format (Markdown)
