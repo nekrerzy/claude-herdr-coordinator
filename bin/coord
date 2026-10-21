@@ -84,7 +84,7 @@ WORKER_DENY = [
 ]
 WATCHER_KINDS = ("blocked_dialog", "exited", "idle_no_report")  # from Herdr's structured agent status
 INBOX_KINDS = REPORT_STATES + WATCHER_KINDS  # every kind the watcher writes to inbox.jsonl
-ACTIONABLE_KINDS = ("blocked", "blocked_dialog", "ready_for_review", "failed", "exited", "idle_no_report")
+ACTIONABLE_KINDS = tuple(k for k in INBOX_KINDS if k != "running")  # running = progress, log only
 HEADLINE_STATES = ("blocked", "ready_for_review", "failed")  # reports that must carry --headline
 HEADLINE_MAX = 160
 ITEM_MAX = 400  # one --needs-user, --link, or todo text/command
@@ -1349,8 +1349,10 @@ def cmd_report(args: argparse.Namespace) -> None:
         if len(values) > ITEMS_MAX:
             raise CoordError(f"at most {ITEMS_MAX} --{name}")
         lists[name] = [check_text(f"--{name}", v, ITEM_MAX) for v in values]
-    with locked(d / ".status.lock"):
+    with locked(d / ".status.lock"):  # todos first: the watcher never sees a report whose todos are missing
         cur = read_json(d / "status.json", {}) or {}
+        seq = int(cur.get("seq", 0)) + 1
+        ids = add_todos(tid, [(text, None, None) for text in lists["needs-user"]], f"report:{seq}")
         rec = {
             "task": tid,
             "state": args.state,
@@ -1359,14 +1361,13 @@ def cmd_report(args: argparse.Namespace) -> None:
             "needs_user": lists["needs-user"],
             "links": lists["link"],
             "ts": now_iso(),
-            "seq": int(cur.get("seq", 0)) + 1,
+            "seq": seq,
         }
         atomic_write(d / "status.json", json.dumps(rec, indent=2) + "\n")
         with open(d / "progress.md", "a") as fh:
             fh.write(f"- {rec['ts']} [{args.state}] {summary}\n")
     print(f"reported {tid} {args.state} (seq {rec['seq']})")
-    if rec["needs_user"]:
-        ids = add_todos(tid, [(text, None, None) for text in rec["needs_user"]], f"report:{rec['seq']}")
+    if ids:
         print(f"needs-you todos: {', '.join(f'#{n}' for n, _ in ids)} (coord todo list)")
 
 
@@ -1847,36 +1848,14 @@ def inbox_cursor() -> int:
         return 0
 
 
-def inbox_read_ids() -> set[int]:
-    """Ids above the cursor that a filtered read (--kinds) already consumed."""
-    return set(read_json(HOME / "inbox.read.json", []) or [])
-
-
 def kind_matches(entry: dict, kinds: tuple[str, ...] | None) -> bool:
     """No filter matches all; a kind outside INBOX_KINDS always matches (fail open)."""
     return kinds is None or entry.get("kind") in kinds or entry.get("kind") not in INBOX_KINDS
 
 
 def unread_inbox(kinds: tuple[str, ...] | None = None) -> list[dict]:
-    cur, done = inbox_cursor(), inbox_read_ids()
-    return [
-        e
-        for e in read_jsonl(HOME / "inbox.jsonl")
-        if e.get("id", 0) > cur and e.get("id") not in done and kind_matches(e, kinds)
-    ]
-
-
-def mark_read(entries: list[dict]) -> None:
-    """Record entries as read; the cursor advances over the read prefix, the rest stay in inbox.read.json."""
-    with locked(HOME / "inbox.lock"):
-        cur = inbox_cursor()
-        done = inbox_read_ids() | {e["id"] for e in entries}
-        for i in sorted(e.get("id", 0) for e in read_jsonl(HOME / "inbox.jsonl") if e.get("id", 0) > cur):
-            if i not in done:
-                break
-            cur = i
-        atomic_write(HOME / "inbox.read.json", json.dumps(sorted(i for i in done if i > cur)))
-        atomic_write(HOME / "inbox.cursor", str(cur))
+    cur = inbox_cursor()
+    return [e for e in read_jsonl(HOME / "inbox.jsonl") if e.get("id", 0) > cur and kind_matches(e, kinds)]
 
 
 def kinds_arg(value: str) -> tuple[str, ...]:
@@ -1890,8 +1869,9 @@ def kinds_arg(value: str) -> tuple[str, ...]:
 def cmd_inbox(args: argparse.Namespace) -> None:
     """Print unread notifications; with --wait, block until one arrives (used to wake the coordinator).
 
-    --kinds/--actionable filter what is listed and what wakes a wait; filtered-out entries stay
-    unread for a plain `coord inbox`.
+    --kinds/--actionable filter what is listed and what wakes a wait. The cursor still advances to the
+    newest entry printed, so other-kind entries older than it are read too (counted, not printed;
+    `coord inbox --all` shows them); newer ones stay unread.
     """
     guard_not_worker()
     kinds = args.kinds
@@ -1921,10 +1901,13 @@ def cmd_inbox(args: argparse.Namespace) -> None:
     for e in entries:
         unknown = "" if e.get("kind") in INBOX_KINDS else " (unknown kind)"
         print(f"#{e['id']} {e['ts'][11:19]} [{e['task']}] {e['kind']}{unknown}: {e.get('text', '')}")
-    if not args.all and not args.peek:
-        mark_read(entries)
-    if kinds is not None and not args.all and (other := len(unread_inbox())):
-        print(f"(+{other} unread of other kinds; plain `coord inbox` lists them)")
+    if args.all or args.peek:
+        return
+    newest = max(e["id"] for e in entries)
+    skipped = sum(1 for e in unread_inbox() if e.get("id", 0) < newest and not kind_matches(e, kinds))
+    atomic_write(HOME / "inbox.cursor", str(newest))
+    if skipped:
+        print(f"(+{skipped} entries of other kinds marked read; `coord inbox --all` shows them)")
 
 
 # -------------------------------------------------------------------- todo

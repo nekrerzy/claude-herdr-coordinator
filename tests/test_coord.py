@@ -211,7 +211,14 @@ def test_inbox_kinds_validated_at_cli(coord, capsys):
     assert "unknown kind(s) ['bogus']" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         coord.main(["inbox", "--kinds", "failed", "--actionable"])
-    assert set(coord.ACTIONABLE_KINDS) <= set(coord.INBOX_KINDS)
+    assert coord.ACTIONABLE_KINDS == (
+        "blocked",
+        "ready_for_review",
+        "failed",
+        "blocked_dialog",
+        "exited",
+        "idle_no_report",
+    )
 
 
 def test_actionable_wait_skips_running_and_keeps_it_unread(coord, capsys, monkeypatch):
@@ -226,14 +233,20 @@ def test_actionable_wait_skips_running_and_keeps_it_unread(coord, capsys, monkey
     run(coord, "inbox", "--wait", "--actionable", "--batch", "0")
     out = capsys.readouterr().out
     assert "ready_for_review" in out and "running text" not in out
-    assert "+2 unread of other kinds" in out
-    run(coord, "inbox", "--actionable")
-    assert "no unread" in capsys.readouterr().out  # the woken entry is read
-    run(coord, "inbox")  # plain inbox still lists the filtered-out entries
-    out = capsys.readouterr().out
-    assert out.count("running text") == 2 and "ready_for_review" not in out
+    assert "+2 entries of other kinds marked read" in out  # older running entries are drained
     assert coord.unread_inbox() == [] and coord.inbox_cursor() == 3
-    assert json.loads((coord.HOME / "inbox.read.json").read_text()) == []
+    notify(coord, "running")  # newer than anything delivered: stays unread, does not wake
+    notify(coord, "failed")
+    notify(coord, "running")
+    capsys.readouterr()
+    run(coord, "inbox", "--wait", "--actionable", "--batch", "0")
+    out = capsys.readouterr().out
+    assert "failed text" in out and "+1 entries" in out
+    assert [e["kind"] for e in coord.unread_inbox()] == ["running"]  # the one after the wake
+    run(coord, "inbox", "--all")
+    assert capsys.readouterr().out.count("running text") == 4  # history keeps every entry
+    run(coord, "inbox")
+    assert "running text" in capsys.readouterr().out and coord.unread_inbox() == []
 
 
 def test_unknown_inbox_kind_fails_open(coord, capsys):
@@ -603,3 +616,15 @@ def test_old_status_json_without_new_fields_loads(coord, capsys):
     assert "headline: -" in capsys.readouterr().out
     run(coord, "status", "--no-sync")
     assert "HEADLINE" not in capsys.readouterr().out
+
+
+def test_needs_user_todos_exist_before_the_report(coord, monkeypatch):
+    tid = add_running_task(coord)
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+
+    def broken(*a, **k):
+        raise coord.CoordError("todo.jsonl unwritable")
+
+    monkeypatch.setattr(coord, "add_todos", broken)
+    assert coord.main(["report", "--state", "ready_for_review", "--headline", "h", "--needs-user", "push"]) == 1
+    assert coord.read_report(tid) is None  # no report the watcher could see without its todos
