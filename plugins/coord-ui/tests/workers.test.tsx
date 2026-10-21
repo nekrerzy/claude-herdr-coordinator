@@ -1,8 +1,8 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { attention, statusText } from '../hooks/workers'
-import type { WorkerRow } from '../types'
+import { attention, parseTodos, statusText } from '../hooks/workers'
+import type { Todo, WorkerRow } from '../types'
 
 const COORDINATOR = { HERDR_ENV: '1', COORD_ROLE: 'coordinator', HOME: '/home/u' }
 
@@ -17,6 +17,7 @@ function row(over: Partial<WorkerRow>): WorkerRow {
     live: 'working',
     report: 'running',
     next: 'wait (watcher will notify)',
+    headline: '-',
     ...over,
   }
 }
@@ -32,16 +33,23 @@ const NEEDS_YOU = [
   row({ task: 'fine' }),
 ]
 
+const TODOS: Todo[] = [
+  { id: 3, task: 'review', text: 'push the branch', cmd: 'git -C ~/src/x push origin coord/review', where: 'laptop' },
+  { id: 4, task: 'quiet', text: 'approve the dialog' },
+]
+
+type Reply = { stdout?: string; exitCode?: number; stderr?: string }
+
 /** coord answers from fixtures; returns the status lines the plugin set. */
-function fakeCoord(on: On, status: { stdout?: string; exitCode?: number; stderr?: string }, watcher = 'watcher running pid 42; unread=0\n') {
+function fakeCoord(on: On, status: Reply, watcher = 'watcher running pid 42; unread=0\n', todo: Reply = { stdout: '[]' }) {
   const lines: (string | undefined)[] = []
   on('process.run', ($, e) => {
-    const isWatch = e.argv[1] === 'watch'
+    const reply: Reply = e.argv[1] === 'watch' ? { stdout: watcher } : e.argv[1] === 'todo' ? todo : status
     return {
       value: {
-        exitCode: isWatch ? 0 : (status.exitCode ?? 0),
-        stdout: isWatch ? watcher : (status.stdout ?? ''),
-        stderr: isWatch ? '' : (status.stderr ?? ''),
+        exitCode: reply.exitCode ?? 0,
+        stdout: reply.stdout ?? '',
+        stderr: reply.stderr ?? '',
         isStdoutTruncated: false,
         isStderrTruncated: false,
       },
@@ -81,6 +89,13 @@ describe('rows that need the user', () => {
     expect(statusText([])).toBe(undefined)
     expect(statusText(NORMAL)).toBe('coord: 1 running · 0 need you')
     expect(statusText(NEEDS_YOU)).toBe('coord: 6 running · 6 need you')
+    expect(statusText(NORMAL, 2)).toBe('coord: 1 running · 0 need you · 2 todo')
+    expect(statusText([], 1)).toBe('coord: 0 running · 0 need you · 1 todo')
+  })
+  test('todos parse from coord todo list --json', () => {
+    const raw = [{ id: 3, ts: 't', task: 'review', text: 'push', cmd: null, where: null, source: 'report:2', done: null }]
+    expect(parseTodos(JSON.stringify(raw))).toEqual([{ id: 3, task: 'review', text: 'push', cmd: undefined, where: undefined }])
+    expect(() => parseTodos('{}')).toThrow()
   })
 })
 
@@ -124,7 +139,36 @@ describe('Workers pane', () => {
       expect(await ui.find({ text: /watcher: STOPPED/ })).toBeDefined()
       await ui.unmount()
     })
+
+    test(`headlines and the needs-you list on ${surface}`, async ($, on) => {
+      mock.env(on, COORDINATOR)
+      mock.clock(on)
+      const rows = [row({ task: 'review', state: 'ready_for_review', headline: 'branch ready: 3 commits, tests green' })]
+      const lines = fakeCoord(on, { stdout: JSON.stringify(rows) }, undefined, { stdout: JSON.stringify(TODOS) })
+      await $.command.run({ command: 'workers', args: '' } as never)
+      const ui = await $.ui.mount({ plugin: 'coord-ui', surface, component: 'Pane', requestId: 'workers', props: PANE_PROPS })
+      expect(await ui.find({ text: /branch ready: 3 commits, tests green/ })).toBeDefined()
+      expect(await ui.find({ text: /Needs you \(2\)/ })).toBeDefined()
+      expect(await ui.find({ key: 'todo:3' })).toBeDefined()
+      expect(await ui.find({ text: /#3 \[review\] push the branch \(laptop\)/ })).toBeDefined()
+      expect(await ui.find({ text: /git -C ~\/src\/x push origin coord\/review/ })).toBeDefined()
+      expect(await ui.find({ text: /#4 \[quiet\] approve the dialog/ })).toBeDefined()
+      expect(lines.at(-1)).toBe('coord: 0 running · 1 need you · 2 todo')
+      await ui.unmount()
+    })
   }
+
+  test('a failing coord todo list keeps the rows and shows its error', async ($, on) => {
+    mock.env(on, COORDINATOR)
+    mock.clock(on)
+    const lines = fakeCoord(on, { stdout: JSON.stringify(NORMAL) }, undefined, { exitCode: 2, stderr: "invalid choice: 'todo'" })
+    await $.command.run({ command: 'workers', args: '' } as never)
+    const ui = await $.ui.mount({ plugin: 'coord-ui', surface: 'terminal', component: 'Pane', requestId: 'workers', props: PANE_PROPS })
+    expect(await ui.find({ key: 'row:coord-ui' })).toBeDefined()
+    expect(await ui.find({ text: /coord todo list failed: invalid choice/ })).toBeDefined()
+    expect(lines.at(-1)).toBe('coord: 1 running · 0 need you')
+    await ui.unmount()
+  })
 
   test('a failing coord shows its error and clears the status line', async ($, on) => {
     mock.env(on, COORDINATOR)
@@ -175,9 +219,10 @@ describe('roles', () => {
         registered.push(e.name)
         return { value: { command: e.name } }
       })
-      on('process.run', () => {
-        calls++
-        const value = { exitCode: 0, stdout: JSON.stringify(NORMAL), stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+      on('process.run', ($, e) => {
+        if (e.argv[1] === 'status') calls++
+        const stdout = e.argv[1] === 'status' ? JSON.stringify(NORMAL) : '[]'
+        const value = { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
         return { value }
       })
       const lines: (string | undefined)[] = []

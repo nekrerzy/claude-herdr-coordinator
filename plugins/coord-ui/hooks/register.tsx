@@ -1,12 +1,13 @@
 // coord-ui: guardrails for the coordinator and every worker, and for the
-// coordinator a /workers pane and a status line fed by `coord status --json`.
+// coordinator a /workers pane and a status line fed by `coord status --json`
+// and `coord todo list --json`.
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { WorkerSnapshot } from '../types'
 import { judge } from './guard'
-import { attention, liveMark, parseRows, recordedCoordinator, statusText, watcherState } from './workers'
+import { attention, liveMark, parseRows, parseTodos, recordedCoordinator, statusText, watcherState } from './workers'
 
 const PANE = 'workers'
 const PANE_MS = 5000
@@ -41,7 +42,7 @@ async function isRecordedSession($: $): Promise<boolean> {
   }
 }
 
-/** Runs `coord status` (and, for the pane, `coord watch status`); never throws. */
+/** Runs `coord status` and `coord todo list` (and, for the pane, `coord watch status`); never throws. */
 async function refresh($: $, withWatcher: boolean): Promise<void> {
   let next: WorkerSnapshot
   try {
@@ -49,15 +50,22 @@ async function refresh($: $, withWatcher: boolean): Promise<void> {
     if (status.exitCode !== 0) {
       throw new Error(status.stderr.trim() || status.stdout.trim() || `coord status exited ${status.exitCode}`)
     }
-    next = { rows: parseRows(status.stdout), at: await $.clock.now() }
+    next = { rows: parseRows(status.stdout), todos: [], at: await $.clock.now() }
+    try {
+      const todo = await $.process.run(['coord', 'todo', 'list', '--json'], { timeoutMs: 10000 })
+      if (todo.exitCode !== 0) throw new Error(todo.stderr.trim() || `coord todo list exited ${todo.exitCode}`)
+      next.todos = parseTodos(todo.stdout)
+    } catch (err) {
+      next.todoError = err instanceof Error ? err.message : String(err)
+    }
     if (withWatcher) {
       const watch = await $.process.run(['coord', 'watch', 'status'], { timeoutMs: 10000 }).catch(() => undefined)
       next.watcher = watch ? watcherState(watch.stdout) : 'unknown'
     }
   } catch (err) {
-    next = { rows: [], error: err instanceof Error ? err.message : String(err), at: Date.now() }
+    next = { rows: [], todos: [], error: err instanceof Error ? err.message : String(err), at: Date.now() }
   }
-  $.ui.status(next.error === undefined ? statusText(next.rows) : undefined)
+  $.ui.status(next.error === undefined ? statusText(next.rows, next.todos.length) : undefined)
   await update($, snapshot, () => next)
 }
 
@@ -155,6 +163,7 @@ export const register: Register = on => {
     const width = Math.max(20, e.props.bodyColumns)
     if (snap === null) return <Text dimColor>Reading coord status...</Text>
     const watcherOk = snap.watcher === undefined || snap.watcher === 'running'
+    const todos = snap.todos ?? [] // a snapshot kept across a hot reload may predate todos
     return (
       <Box flexDirection="column" width={width}>
         <Text color={watcherOk ? 'subtle' : 'warning'}>
@@ -174,6 +183,12 @@ export const register: Register = on => {
                 </Text>
                 <Text bold>{row.task}</Text> {liveMark(row.live)} {row.state} · report {row.report}
               </Text>
+              {row.headline !== '-' && (
+                <Text wrap="truncate-end">
+                  {'  '}
+                  {row.headline}
+                </Text>
+              )}
               <Text dimColor wrap="truncate-end">
                 {'  '}
                 {row.repos} · {row.model} / {row.effort} · {row.next}
@@ -181,6 +196,26 @@ export const register: Register = on => {
             </Box>
           )
         })}
+        {(todos.length > 0 || snap.todoError !== undefined) && (
+          <Text bold color="warning">
+            Needs you ({todos.length})
+          </Text>
+        )}
+        {snap.todoError !== undefined && <Text color="error">coord todo list failed: {snap.todoError}</Text>}
+        {todos.map(todo => (
+          <Box key={`todo:${todo.id}`} flexDirection="column">
+            <Text wrap="truncate-end">
+              <Text bold>#{todo.id}</Text> [{todo.task}] {todo.text}
+              {todo.where === undefined ? '' : ` (${todo.where})`}
+            </Text>
+            {todo.cmd !== undefined && (
+              <Text dimColor wrap="truncate-end">
+                {'    '}
+                {todo.cmd}
+              </Text>
+            )}
+          </Box>
+        ))}
       </Box>
     )
   })

@@ -9,11 +9,23 @@ export type WorkerRow = {
   live: string
   report: string
   next: string
+  headline: string
 }
 
-/** The last `coord status` read: its rows, the watcher line, or the error. */
+/** One open item of `coord todo list --json`: an action only the user can take. */
+export type Todo = {
+  id: number
+  task: string
+  text: string
+  cmd?: string
+  where?: string
+}
+
+/** The last `coord status` read: its rows, open todos, the watcher line, or the errors. */
 export type WorkerSnapshot = {
   rows: WorkerRow[]
+  todos: Todo[]
+  todoError?: string
   watcher?: string
   error?: string
   at: number

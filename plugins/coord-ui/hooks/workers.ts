@@ -1,6 +1,6 @@
-// What the Workers pane and the status line make of `coord status --json`.
+// What the Workers pane and the status line make of `coord status --json` and `coord todo list --json`.
 
-import type { WorkerRow } from '../types'
+import type { Todo, WorkerRow } from '../types'
 
 const ALIVE = new Set(['working', 'idle', 'blocked', 'done', 'unknown'])
 const GONE = new Set(['exited', 'gone', 'replaced'])
@@ -27,11 +27,11 @@ export function liveMark(live: string): string {
 }
 
 /** The status line, or undefined when there is nothing to say. */
-export function statusText(rows: readonly WorkerRow[]): string | undefined {
-  if (rows.length === 0) return undefined
+export function statusText(rows: readonly WorkerRow[], openTodos = 0): string | undefined {
+  if (rows.length === 0 && openTodos === 0) return undefined
   const running = rows.filter(r => r.state === 'running').length
   const needs = rows.filter(r => attention(r).length > 0).length
-  return `coord: ${running} running · ${needs} need you`
+  return `coord: ${running} running · ${needs} need you` + (openTodos > 0 ? ` · ${openTodos} todo` : '')
 }
 
 /** Rows from `coord status --json` output; throws on anything else. */
@@ -51,6 +51,24 @@ export function parseRows(stdout: string): WorkerRow[] {
       live: s('live'),
       report: s('report'),
       next: s('next'),
+      headline: s('headline'),
+    }
+  })
+}
+
+/** Open todos from `coord todo list --json`; throws on anything else. */
+export function parseTodos(stdout: string): Todo[] {
+  const data: unknown = JSON.parse(stdout)
+  if (!Array.isArray(data)) throw new Error('coord todo list --json did not print a list')
+  return data.map(item => {
+    const t = (item ?? {}) as Record<string, unknown>
+    const opt = (k: string) => (typeof t[k] === 'string' && t[k] !== '' ? (t[k] as string) : undefined)
+    return {
+      id: typeof t.id === 'number' ? t.id : 0,
+      task: opt('task') ?? '-',
+      text: opt('text') ?? '-',
+      cmd: opt('cmd'),
+      where: opt('where'),
     }
   })
 }
