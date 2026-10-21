@@ -78,11 +78,18 @@ WORKER_DENY = [
     "Bash(coord repo *)",
     "Bash(coord cleanup *)",
     "Bash(coord watch *)",
+    "Bash(coord todo add *)",
+    "Bash(coord todo done *)",
     "Bash(herdr *)",
 ]
 WATCHER_KINDS = ("blocked_dialog", "exited", "idle_no_report")  # from Herdr's structured agent status
 INBOX_KINDS = REPORT_STATES + WATCHER_KINDS  # every kind the watcher writes to inbox.jsonl
 ACTIONABLE_KINDS = ("blocked", "blocked_dialog", "ready_for_review", "failed", "exited", "idle_no_report")
+HEADLINE_STATES = ("blocked", "ready_for_review", "failed")  # reports that must carry --headline
+HEADLINE_MAX = 160
+ITEM_MAX = 400  # one --needs-user, --link, or todo text/command
+ITEMS_MAX = 10  # --needs-user / --link entries per report
+TODO_WHERE = ("laptop", "here")
 
 DEFAULT_POLICY: dict[str, Any] = {
     "max_active_workers": 3,
@@ -581,7 +588,7 @@ def next_action(reg: dict, task: dict, live: str, report: dict) -> str:
     if live in ("exited", "gone", "replaced") and s in ("running", "blocked"):
         return "worker gone: coord relaunch"
     if s == "ready_for_review":
-        return "review result + diff, then coord set validated|failed"
+        return "show --brief; review in a sub-agent; coord set validated|failed"
     if s == "running" and live in ("idle", "done"):
         return "idle without final report: inspect"
     if s == "running":
@@ -1331,19 +1338,36 @@ def cmd_report(args: argparse.Namespace) -> None:
     d = task_dir(tid)
     if not d.is_dir():
         raise CoordError(f"no task directory {d}")
+    if args.state in HEADLINE_STATES and args.headline is None:
+        raise CoordError(f"--state {args.state} requires --headline (one line, max {HEADLINE_MAX} chars)")
+    headline = check_text("--headline", args.headline, HEADLINE_MAX) if args.headline is not None else None
+    summary = check_text("--summary", args.summary, ITEM_MAX) if args.summary is not None else headline
+    if summary is None:
+        raise CoordError("pass --summary (or --headline)")
+    lists = {}
+    for name, values in (("needs-user", args.needs_user or []), ("link", args.link or [])):
+        if len(values) > ITEMS_MAX:
+            raise CoordError(f"at most {ITEMS_MAX} --{name}")
+        lists[name] = [check_text(f"--{name}", v, ITEM_MAX) for v in values]
     with locked(d / ".status.lock"):
         cur = read_json(d / "status.json", {}) or {}
         rec = {
             "task": tid,
             "state": args.state,
-            "summary": args.summary,
+            "summary": summary,
+            "headline": headline,
+            "needs_user": lists["needs-user"],
+            "links": lists["link"],
             "ts": now_iso(),
             "seq": int(cur.get("seq", 0)) + 1,
         }
         atomic_write(d / "status.json", json.dumps(rec, indent=2) + "\n")
         with open(d / "progress.md", "a") as fh:
-            fh.write(f"- {rec['ts']} [{args.state}] {args.summary}\n")
+            fh.write(f"- {rec['ts']} [{args.state}] {summary}\n")
     print(f"reported {tid} {args.state} (seq {rec['seq']})")
+    if rec["needs_user"]:
+        ids = add_todos(tid, [(text, None, None) for text in rec["needs_user"]], f"report:{rec['seq']}")
+        print(f"needs-you todos: {', '.join(f'#{n}' for n, _ in ids)} (coord todo list)")
 
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -1378,10 +1402,11 @@ def cmd_status(args: argparse.Namespace) -> None:
                 live,
                 report.get("state", "-"),
                 next_action(reg, task, live, report),
+                report.get("headline") or "-",
             ]
         )
     if args.json:
-        keys = ["task", "repos", "worker", "model", "effort", "state", "live", "report", "next"]
+        keys = ["task", "repos", "worker", "model", "effort", "state", "live", "report", "next", "headline"]
         print(json.dumps([dict(zip(keys, r, strict=False)) for r in rows], indent=2))
         return
     coord = reg.get("coordinator") or {}
@@ -1393,15 +1418,43 @@ def cmd_status(args: argparse.Namespace) -> None:
         )
     print(
         f"watcher: {'running pid ' + str(watcher_pid()) if watcher_pid() else 'STOPPED'}   "
-        f"unread notifications: {len(unread_inbox())} ({len(unread_inbox(ACTIONABLE_KINDS))} actionable)"
+        f"unread notifications: {len(unread_inbox())} ({len(unread_inbox(ACTIONABLE_KINDS))} actionable)   "
+        f"open todos: {len(open_todos())}"
     )
     if not rows:
         print("no active tasks")
         return
-    header = ["TASK", "REPOS", "WORKER", "MODEL", "EFFORT", "STATE", "LIVE", "REPORT", "NEXT"]
+    header = ["TASK", "REPOS", "WORKER", "MODEL", "EFFORT", "STATE", "LIVE", "REPORT", "NEXT", "HEADLINE"]
+    if all(r[-1] == "-" for r in rows):
+        header, rows = header[:-1], [r[:-1] for r in rows]
     widths = [max(len(str(x)) for x in col) for col in zip(header, *rows, strict=False)]
     for row in [header, *rows]:
         print("  ".join(str(c).ljust(w) for c, w in zip(row, widths, strict=False)).rstrip())
+
+
+def show_brief(task: dict, live: str) -> None:
+    """The review digest: report fields, verified model, commits and one diffstat line per worktree."""
+    tid = task["id"]
+    report = read_report(tid) or {}
+    worker = task.get("worker") or {}
+    obs = observe_session(worker.get("session_id")) if worker else {"model": None, "effort": None}
+    print(f"# {tid}: {task['title']}\nstate={task['state']} live={live} report={report.get('state', '-')}")
+    verdict = verify_verdict(task, obs)
+    print(f"model: {task['model']}/{task['effort']} observed {obs['model']}/{obs['effort']} -> {verdict}")
+    print(f"headline: {report.get('headline') or '-'}")
+    for name, key in (("needs you", "needs_user"), ("links", "links")):
+        if report.get(key):
+            print(f"{name}:\n" + "\n".join(f"  - {v}" for v in report[key]))
+    res = task_dir(tid) / "result.md"
+    print(f"result: {res}" + ("" if res.exists() else " (missing)"))
+    for w in task.get("worktrees", []):
+        print(f"## {w['repo']}: {w['worktree']} ({w['branch']} from {w['base_commit'][:12]})")
+        if Path(w["worktree"]).exists():
+            print(git(w["worktree"], "log", "--oneline", f"{w['base_commit']}..HEAD") or "(no commits)")
+            print(git(w["worktree"], "diff", "--shortstat", w["base_commit"]) or "(no diff vs base)")
+            dirty = git(w["worktree"], "status", "--short").splitlines()
+            if dirty:
+                print(f"uncommitted: {len(dirty)} path(s)")
 
 
 def cmd_show(args: argparse.Namespace) -> None:
@@ -1411,6 +1464,9 @@ def cmd_show(args: argparse.Namespace) -> None:
     d = task_dir(tid)
     worker = task.get("worker") or {}
     live, _ = live_state(task, live_agents()) if worker else ("none", None)
+    if args.brief:
+        show_brief(task, live)
+        return
     print(
         f"# {tid}: {task['title']}\nstate={task['state']} live={live} tier={task['tier']} "
         f"requested={task['model']}/{task['effort']} ({task['model_source']})"
@@ -1471,6 +1527,12 @@ def cmd_peek(args: argparse.Namespace) -> None:
     )
 
 
+def verify_verdict(task: dict, obs: dict) -> str:
+    if not obs["model"]:
+        return "UNVERIFIED (no turn yet)"
+    return "OK" if obs["model"] == task["model"] and obs["effort"] == task["effort"] else "MISMATCH"
+
+
 def cmd_verify(args: argparse.Namespace) -> None:
     """Compare requested model/effort with Herdr-reported session and transcript ground truth."""
     reg = load_registry()
@@ -1482,9 +1544,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
         agent = agents.get(w["pane_id"]) or {}
         herdr_sid = (agent.get("agent_session") or {}).get("value")
         obs = observe_session(w.get("session_id") or herdr_sid)
-        ok_model = obs["model"] == task["model"] if obs["model"] else None
-        ok_effort = obs["effort"] == task["effort"] if obs["effort"] else None
-        verdict = "UNVERIFIED (no turn yet)" if ok_model is None else ("OK" if ok_model and ok_effort else "MISMATCH")
+        verdict = verify_verdict(task, obs)
         print(
             f"{tid}: requested {task['model']}/{task['effort']} | observed {obs['model']}/{obs['effort']} "
             f"advisor={obs['advisor'] or 'off'} | session recorded={w.get('session_id')} herdr={herdr_sid} "
@@ -1601,9 +1661,11 @@ class Watcher:
             if report and report.get("seq", 0) > ts["report_seq"]:
                 ts["report_seq"] = report["seq"]
                 ts["turn_reported"] = report["state"] != "running"
-                self.notify(
-                    tid, f"report:{report['seq']}", report["state"], f"{report['state']}: {report.get('summary', '')}"
-                )
+                needs = len(report.get("needs_user") or [])
+                text = f"{report['state']}: {report.get('headline') or report.get('summary', '')}"
+                if needs:
+                    text += f" [needs you: {needs}]"
+                self.notify(tid, f"report:{report['seq']}", report["state"], text)
             live, seq = live_state(task, agents)
             prev = ts.get("live")
             if live != prev:
@@ -1863,6 +1925,92 @@ def cmd_inbox(args: argparse.Namespace) -> None:
         mark_read(entries)
     if kinds is not None and not args.all and (other := len(unread_inbox())):
         print(f"(+{other} unread of other kinds; plain `coord inbox` lists them)")
+
+
+# -------------------------------------------------------------------- todo
+
+
+def load_todos() -> list[dict]:
+    """Fold todo.jsonl (append-only add/done events) into items, oldest first."""
+    items: dict[int, dict] = {}
+    for ev in read_jsonl(HOME / "todo.jsonl"):
+        if ev.get("op") == "add" and isinstance(ev.get("id"), int):
+            items[ev["id"]] = {k: ev.get(k) for k in ("id", "ts", "task", "text", "cmd", "where", "source")}
+            items[ev["id"]]["done"] = None
+        elif ev.get("op") == "done" and ev.get("id") in items:
+            items[ev["id"]]["done"] = ev.get("ts")
+    return [items[i] for i in sorted(items)]
+
+
+def open_todos() -> list[dict]:
+    return [t for t in load_todos() if not t["done"]]
+
+
+def check_text(name: str, value: str | None, limit: int, *, one_line: bool = True) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise CoordError(f"{name} is empty")
+    if len(value) > limit:
+        raise CoordError(f"{name} is {len(value)} chars (max {limit})")
+    if one_line and "\n" in value:
+        raise CoordError(f"{name} must be one line")
+    return value
+
+
+def add_todos(task_id: str, specs: list[tuple[str, str | None, str | None]], source: str) -> list[tuple[int, bool]]:
+    """Append (text, cmd, where) items; an open item with the same (task, text) is reused, not repeated."""
+    out = []
+    with locked(HOME / "todo.lock"):
+        items = load_todos()
+        open_ids = {(t["task"], t["text"]): t["id"] for t in items if not t["done"]}
+        last = max((t["id"] for t in items), default=0)
+        for text, cmd, where in specs:
+            if (task_id, text) in open_ids:
+                out.append((open_ids[(task_id, text)], False))
+                continue
+            last += 1
+            ev = {"op": "add", "id": last, "ts": now_iso(), "task": task_id, "text": text, "cmd": cmd, "where": where}
+            append_line(HOME / "todo.jsonl", {**ev, "source": source})
+            open_ids[(task_id, text)] = last
+            out.append((last, True))
+    return out
+
+
+def cmd_todo_add(args: argparse.Namespace) -> None:
+    guard_not_worker()
+    tid = get_task(load_registry(), args.task)["id"]
+    text = check_text("--text", args.text, ITEM_MAX)
+    cmd = check_text("--cmd", args.cmd, ITEM_MAX, one_line=False) if args.cmd is not None else None
+    [(n, added)] = add_todos(tid, [(text, cmd, args.where)], "coordinator")
+    print(f"todo #{n} {'added' if added else 'already open'}")
+
+
+def cmd_todo_list(args: argparse.Namespace) -> None:
+    items = load_todos() if args.all else open_todos()
+    if args.json:
+        print(json.dumps(items, indent=2))
+        return
+    if not items:
+        print("no open todos")
+        return
+    for t in items:
+        where = f" ({t['where']})" if t.get("where") else ""
+        done = f" [done {t['done']}]" if t["done"] else ""
+        print(f"#{t['id']} [{t['task']}] {t['text']}{where}{done}")
+        for line in (t.get("cmd") or "").splitlines():
+            print(f"    {line}")
+
+
+def cmd_todo_done(args: argparse.Namespace) -> None:
+    guard_not_worker()
+    with locked(HOME / "todo.lock"):
+        item = next((t for t in load_todos() if t["id"] == args.n), None)
+        if not item:
+            raise CoordError(f"no todo #{args.n}")
+        if item["done"]:
+            raise CoordError(f"todo #{args.n} already done at {item['done']}")
+        append_line(HOME / "todo.jsonl", {"op": "done", "id": args.n, "ts": now_iso()})
+    print(f"todo #{args.n} done: {item['text']}")
 
 
 def cmd_resume(args: argparse.Namespace) -> None:
@@ -2243,7 +2391,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     rp = sub.add_parser("report", help="(worker) report state")
     rp.add_argument("--state", required=True, choices=REPORT_STATES)
-    rp.add_argument("--summary", required=True)
+    rp.add_argument("--summary", help="one-line log entry (defaults to --headline)")
+    rp.add_argument("--headline", help=f"outcome in one line, max {HEADLINE_MAX} chars; required for blocked/final")
+    rp.add_argument("--needs-user", action="append", help="one action for the user (repeatable; becomes a todo)")
+    rp.add_argument("--link", action="append", help="path or URL to evidence (repeatable)")
     rp.add_argument("--task", help=argparse.SUPPRESS)
     rp.set_defaults(fn=cmd_report)
 
@@ -2255,6 +2406,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sh = sub.add_parser("show")
     sh.add_argument("task")
+    sh.add_argument("--brief", action="store_true", help="report fields, commits, diffstat line; no files or events")
     sh.set_defaults(fn=cmd_show)
 
     pk = sub.add_parser("peek", help="read the worker's terminal")
@@ -2292,6 +2444,21 @@ def build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--all", action="store_true")
     ib.add_argument("--limit", type=int, default=30)
     ib.set_defaults(fn=cmd_inbox)
+
+    td = sub.add_parser("todo", help="the user's 'needs you' list").add_subparsers(dest="action", required=True)
+    tda = td.add_parser("add", help="(coordinator) add one action for the user")
+    tda.add_argument("--task", required=True)
+    tda.add_argument("--text", required=True)
+    tda.add_argument("--cmd", help="copy-paste command for the user")
+    tda.add_argument("--where", choices=TODO_WHERE, help="where the user runs it")
+    tda.set_defaults(fn=cmd_todo_add)
+    tdl = td.add_parser("list", help="open todos, numbered")
+    tdl.add_argument("--all", action="store_true", help="include done items")
+    tdl.add_argument("--json", action="store_true")
+    tdl.set_defaults(fn=cmd_todo_list)
+    tdd = td.add_parser("done", help="(coordinator) mark a todo done")
+    tdd.add_argument("n", type=int)
+    tdd.set_defaults(fn=cmd_todo_done)
 
     sub.add_parser("resume", help="reconcile state after a restart").set_defaults(fn=cmd_resume)
     sub.add_parser("doctor", help="read-only health check of the setup").set_defaults(fn=cmd_doctor)

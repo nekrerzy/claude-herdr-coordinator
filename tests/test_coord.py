@@ -154,7 +154,7 @@ def test_report_notifies_once_and_survives_watcher_restart(coord, monkeypatch):
     coord.Watcher().reconcile()
     assert inbox(coord) == []
     monkeypatch.setenv("COORD_TASK_ID", tid)
-    run(coord, "report", "--state", "ready_for_review", "--summary", "done")
+    run(coord, "report", "--state", "ready_for_review", "--summary", "done", "--headline", "done")
     coord.set_herdr([agent("w1:p9", "idle", 2)])
     coord.Watcher().reconcile()
     w2 = coord.Watcher()  # restart: state reloaded from disk
@@ -504,3 +504,102 @@ def test_installer_refuses_missing_prerequisite(tmp_path):
     )
     assert out.returncode == 1 and "FAIL  claude" in out.stdout and "claude" in out.stderr
     assert not (tmp_path / "fakehome" / ".local").exists()
+
+
+def test_report_fields_validated_and_stored(coord, monkeypatch, capsys):
+    tid = add_running_task(coord)
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    for state in ("ready_for_review", "failed", "blocked"):
+        assert coord.main(["report", "--state", state, "--summary", "x"]) == 1
+    assert "requires --headline" in capsys.readouterr().err
+    assert coord.main(["report", "--state", "ready_for_review", "--headline", "h" * 161]) == 1
+    assert coord.main(["report", "--state", "ready_for_review", "--headline", "two\nlines"]) == 1
+    assert coord.main(["report", "--state", "running", "--summary", "x", "--link", "l" * 401]) == 1
+    assert coord.main(["report", "--state", "running"]) == 1  # neither --summary nor --headline
+    assert coord.read_report(tid) is None
+    run(coord, "report", "--state", "running", "--summary", "step 1")  # progress needs no headline
+    run(
+        coord,
+        *("report", "--state", "ready_for_review", "--headline", "h" * 160),
+        *("--needs-user", "push the branch", "--needs-user", "run az login", "--link", "docs/x.md"),
+    )
+    rep = coord.read_report(tid)
+    assert rep["headline"] == "h" * 160 and rep["summary"] == "h" * 160 and rep["seq"] == 2
+    assert rep["needs_user"] == ["push the branch", "run az login"] and rep["links"] == ["docs/x.md"]
+    assert "needs-you todos: #1, #2" in capsys.readouterr().out
+
+
+def test_needs_user_becomes_deduplicated_todos(coord, monkeypatch, capsys):
+    tid = add_running_task(coord)
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    final = ("report", "--state", "ready_for_review", "--headline", "done", "--needs-user", "push the branch")
+    run(coord, *final)
+    run(coord, *final)  # a repeated report does not repeat an open todo
+    run(coord, "todo", "add", "--task", "t001", "--text", "push the branch")
+    assert [(t["id"], t["task"], t["source"]) for t in coord.load_todos()] == [(1, tid, "report:1")]
+    run(coord, "todo", "add", "--task", tid, "--text", "approve PR", "--cmd", "gh pr merge 7", "--where", "laptop")
+    capsys.readouterr()
+    run(coord, "todo", "list")
+    assert capsys.readouterr().out == (
+        f"#1 [{tid}] push the branch\n#2 [{tid}] approve PR (laptop)\n    gh pr merge 7\n"
+    )
+    run(coord, "todo", "done", "1")
+    assert coord.main(["todo", "done", "1"]) == 1 and coord.main(["todo", "done", "9"]) == 1
+    run(coord, *final)  # needed again after it was done: a new item, ids stay monotonic
+    capsys.readouterr()
+    run(coord, "todo", "list", "--json")
+    assert [(t["id"], t["text"]) for t in json.loads(capsys.readouterr().out)] == [
+        (2, "approve PR"),
+        (3, "push the branch"),
+    ]
+    run(coord, "todo", "list", "--all")
+    assert "[done " in capsys.readouterr().out
+    run(coord, "status", "--no-sync")
+    assert "open todos: 2" in capsys.readouterr().out
+    assert coord.main(["todo", "add", "--task", "nope", "--text", "x"]) == 1
+    with pytest.raises(SystemExit):
+        coord.main(["todo", "add", "--task", tid, "--text", "x", "--where", "mars"])
+    monkeypatch.setenv("COORD_ROLE", "worker")
+    assert coord.main(["todo", "done", "2"]) == 1 and coord.main(["todo", "add", "--task", tid, "--text", "y"]) == 1
+
+
+def test_show_brief_and_status_headline(coord, monkeypatch, capsys):
+    tid = add_running_task(coord)
+    reg = coord.load_registry()
+    plan = coord.plan_repos(reg, reg["tasks"][tid], coord.load_policy())
+    coord.ensure_worktree(plan[0])
+    with coord.registry_edit() as reg:
+        reg["tasks"][tid]["worktrees"] = plan
+    wt = Path(plan[0]["worktree"])
+    (wt / "b.txt").write_text("two\n")
+    subprocess.run(["git", "-C", str(wt), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add b"])
+    (coord.task_dir(tid) / "result.md").write_text("FULL RESULT BODY\n")
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    run(coord, "report", "--state", "ready_for_review", "--headline", "b added", "--needs-user", "push it")
+    capsys.readouterr()
+    run(coord, "show", tid, "--brief")
+    out = capsys.readouterr().out
+    assert "headline: b added" in out and "needs you:\n  - push it" in out and "add b" in out
+    assert "1 file changed, 1 insertion(+)" in out and "UNVERIFIED" in out
+    assert "FULL RESULT BODY" not in out and "recent events" not in out and "progress.md" not in out
+    run(coord, "show", tid)
+    assert "FULL RESULT BODY" in capsys.readouterr().out  # full output unchanged
+    run(coord, "status", "--no-sync")
+    out = capsys.readouterr().out
+    assert "HEADLINE" in out and "b added" in out
+    run(coord, "status", "--no-sync", "--json")
+    assert json.loads(capsys.readouterr().out)[0]["headline"] == "b added"
+
+
+def test_old_status_json_without_new_fields_loads(coord, capsys):
+    tid = add_running_task(coord)
+    old = {"task": tid, "state": "ready_for_review", "summary": "legacy", "ts": "2026-01-01T00:00:00", "seq": 1}
+    coord.atomic_write(coord.task_dir(tid) / "status.json", json.dumps(old))
+    coord.set_herdr([agent("w1:p9", "idle", 1)])
+    coord.Watcher().reconcile()
+    assert [e["text"] for e in inbox(coord)] == ["ready_for_review: legacy"]
+    run(coord, "show", tid, "--brief")
+    assert "headline: -" in capsys.readouterr().out
+    run(coord, "status", "--no-sync")
+    assert "HEADLINE" not in capsys.readouterr().out
