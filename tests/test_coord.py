@@ -200,6 +200,53 @@ def test_inbox_cursor(coord, capsys):
     assert "no unread" in capsys.readouterr().out
 
 
+def notify(coord, kind, task="t001-demo"):
+    w = coord.Watcher()
+    w.notify(task, f"{kind}:{len(inbox(coord))}", kind, f"{kind} text")
+
+
+def test_inbox_kinds_validated_at_cli(coord, capsys):
+    with pytest.raises(SystemExit):
+        coord.main(["inbox", "--kinds", "ready_for_review,bogus"])
+    assert "unknown kind(s) ['bogus']" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        coord.main(["inbox", "--kinds", "failed", "--actionable"])
+    assert set(coord.ACTIONABLE_KINDS) <= set(coord.INBOX_KINDS)
+
+
+def test_actionable_wait_skips_running_and_keeps_it_unread(coord, capsys, monkeypatch):
+    monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)
+    notify(coord, "running")
+    capsys.readouterr()
+    assert coord.main(["inbox", "--wait", "--actionable", "--timeout", "1", "--batch", "0"]) == 0
+    assert "timeout" in capsys.readouterr().out  # a progress report does not wake
+    notify(coord, "running")
+    notify(coord, "ready_for_review")
+    capsys.readouterr()
+    run(coord, "inbox", "--wait", "--actionable", "--batch", "0")
+    out = capsys.readouterr().out
+    assert "ready_for_review" in out and "running text" not in out
+    assert "+2 unread of other kinds" in out
+    run(coord, "inbox", "--actionable")
+    assert "no unread" in capsys.readouterr().out  # the woken entry is read
+    run(coord, "inbox")  # plain inbox still lists the filtered-out entries
+    out = capsys.readouterr().out
+    assert out.count("running text") == 2 and "ready_for_review" not in out
+    assert coord.unread_inbox() == [] and coord.inbox_cursor() == 3
+    assert json.loads((coord.HOME / "inbox.read.json").read_text()) == []
+
+
+def test_unknown_inbox_kind_fails_open(coord, capsys):
+    coord.append_line(coord.HOME / "inbox.jsonl", {"id": 1, "ts": "2026-01-01T00:00:00", "task": "x", "kind": "new"})
+    coord.append_line(
+        coord.HOME / "inbox.jsonl", {"id": 2, "ts": "2026-01-01T00:00:00", "task": "x", "kind": "running", "text": ""}
+    )
+    run(coord, "inbox", "--wait", "--actionable", "--batch", "0")
+    out = capsys.readouterr().out
+    assert "new (unknown kind)" in out and "running" not in out.split("\n")[0]
+    assert coord.inbox_cursor() == 1 and [e["id"] for e in coord.unread_inbox()] == [2]
+
+
 def test_dry_run_pins_model_effort_and_disables_advisor(coord, capsys):
     run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
     run(coord, "task", "add", "--title", "hard question", "--repo", "r", "--tier", "exceptional")
