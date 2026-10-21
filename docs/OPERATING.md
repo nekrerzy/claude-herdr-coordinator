@@ -13,7 +13,7 @@ coord-coordinator --resume <id>   # resume a previous coordinator session (or --
 The launcher uses `--effort` (session-scoped) and never edits your global `modelSettings`. To raise effort temporarily: `/effort`, pick `high`, press `s` (this session only); return to medium the same way.
 If you are not in Herdr: open a terminal, run `herdr`, then run `coord-coordinator` in that pane.
 
-In a new coordinator session, the coordinator runs `coord coordinator`, `coord resume`, and arms `coord inbox --wait` as a background task (see `prompts/coordinator.md`). You just talk to it.
+In a new coordinator session, the coordinator runs `coord coordinator`, `coord resume`, and arms `coord inbox --wait --actionable` as a background task (see `prompts/coordinator.md`). You just talk to it.
 
 ## Register repositories and plan work
 ```bash
@@ -37,9 +37,36 @@ coord status [--all|--json]   # task, repos, worker@pane, model/effort (✓ = ve
 coord show <task>             # brief/progress/result, commits + diffstat per worktree, events, token usage
 coord peek <task>             # the worker's terminal
 coord verify [task]           # requested vs actual model/effort/advisor, recorded vs Herdr session id
-coord inbox [--all]           # notifications (the coordinator's background `coord inbox --wait` normally consumes these)
+coord show <task> --brief     # review digest: state, live, verified model, headline, needs-you items, links,
+                              # commits, one diffstat line per worktree (no result.md, progress or events)
+coord inbox [--all]           # all unread notifications (marks them read)
+coord inbox --wait --actionable   # what the coordinator keeps armed in the background (see below)
+coord todo list [--all|--json]    # the user's numbered "needs you" list, commands ready to copy
 ```
 States: `planned → running ⇄ blocked → ready_for_review → validated`, plus `failed`, `cancelled`. Only the coordinator sets `validated` (`coord set <t> --state validated --evidence "..."`). Idle or exited is never success.
+
+## Worker reports, wake-ups and the todo list
+Workers report with typed fields, validated by `coord report`:
+```bash
+coord report --state running --summary "tests for X pass"            # log only; one per major step
+coord report --state blocked --headline "Use API v1 or v2?"          # --headline required for blocked
+coord report --state ready_for_review --headline "X done; 3 commits, tests green" \
+  --needs-user "git -C ~/src/api push origin coord/t004-x" --link docs/x.md   # repeatable, max 10 each
+coord report --state failed --headline "..."                          # --headline required for failed
+```
+`--headline`: one line, at most 160 characters. `--needs-user` and `--link`: at most 400 characters each. `--summary` defaults to the headline. They are stored in `tasks/<id>/status.json` (`headline`, `needs_user`, `links`); older `status.json` files without them still load. `result.md` stays the full record.
+
+Wake profile: `coord inbox --wait` takes `--kinds k1,k2` (validated against the known kinds `running, blocked, ready_for_review, failed, blocked_dialog, exited, idle_no_report`; anything else is an argparse error) or `--actionable` (= `blocked, blocked_dialog, ready_for_review, failed, exited, idle_no_report`). It returns only when a matching entry is unread, prints only matching entries, and marks only those read. Entries of other kinds (in practice `running` progress reports) stay unread: a plain `coord inbox` lists them, and the wake output ends with a `(+N unread of other kinds ...)` count. An entry whose kind is not in the known list always matches (fail open) and is printed as `(unknown kind)`. Filtered reads are recorded in `inbox.read.json` next to `inbox.cursor`; the cursor advances over the read prefix. `coord status` shows the unread count and how many are actionable. After upgrading, re-arm the wait: a `coord inbox` from an older checkout ignores `inbox.read.json` and can show such entries once more.
+
+The todo list (`$COORD_HOME/todo.jsonl`, append-only `add`/`done` events under `todo.lock`, ids never reused) holds every action only the user can take:
+```bash
+coord todo add --task <id> --text "Push the branch" --cmd "git -C ~/src/api push origin coord/t004-x" --where laptop
+coord todo list [--all] [--json]   # open items, numbered; commands printed on their own lines
+coord todo done <n>
+```
+Each `--needs-user` of a worker report becomes a todo at report time (source `report:<seq>`), so it shows up in the Workers pane before the coordinator reviews. An open item with the same (task, text) is not added twice; once done, a later report can add it again. `todo add` and `todo done` are coordinator-only. `coord status` prints the open-todo count.
+
+No text gates: every filter here (wake kinds, required headline, todo creation) works on enumerated, typed fields that `bin/coord` validates, never on words in free text or Markdown headings. The coordinator's review of the actual work runs in a sub-agent that reads `result.md`, the diff and re-runs the validation commands, and returns a verdict, at most 5 lines, and the commands with their exit codes (see `prompts/coordinator.md`).
 
 ## Model and effort
 Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.1 / high.
@@ -65,7 +92,7 @@ Workers also get `--disallowedTools` denying coordinator-only `coord` subcommand
 
 It parses the command with a small shell tokenizer: `&&`, `;`, `|`, subshells, `$(...)`, `env`/`sudo`/`timeout`/`xargs` prefixes, `bash -c`/`eval`, and quoted text (a commit message mentioning `git push` passes). Limits: no alias, function or `$VAR` expansion, no remote commands (`ssh host git push`), and git aliases are not resolved. Edit the rules (commands, subcommands, reasons, markers, offline subcommands) in `plugins/coord-ui/hooks/rules.ts`; a running session reloads the mod when the file changes.
 
-Coordinator only (`HERDR_ENV=1` and `COORD_ROLE=coordinator`, which `coord-coordinator` sets; with `COORD_ROLE` unset, a session whose id is the coordinator `coord coordinator` recorded in `$COORD_HOME/registry.json` counts too): `/workers` opens a **Workers** pane that runs `coord status --json --no-sync` every 5 s while open (task, live ✓/✗, state, report, repos, model/effort with ✓, next action; rows that need you are marked `▲ DIALOG|BLOCKED|REVIEW|IDLE-NO-REPORT|EXITED|MISMATCH|UNVERIFIED`) plus the watcher state, and the status line shows `coord: <n> running · <m> need you` every 10 s. If `coord` fails, the pane shows the error and the status line clears.
+Coordinator only (`HERDR_ENV=1` and `COORD_ROLE=coordinator`, which `coord-coordinator` sets; with `COORD_ROLE` unset, a session whose id is the coordinator `coord coordinator` recorded in `$COORD_HOME/registry.json` counts too): `/workers` opens a **Workers** pane that runs `coord status --json --no-sync` every 5 s while open (task, live ✓/✗, state, report, repos, model/effort with ✓, next action; rows that need you are marked `▲ DIALOG|BLOCKED|REVIEW|IDLE-NO-REPORT|EXITED|MISMATCH|UNVERIFIED`) plus each task's report headline, the watcher state, and a **Needs you** section with the open todos from `coord todo list --json` (number, task, text, where, command). The status line shows `coord: <n> running · <m> need you` every 10 s, plus `· <k> todo` when todos are open. If `coord status` fails, the pane shows the error and the status line clears; if only `coord todo list` fails, the rows stay and the pane shows that error.
 
 Checks: `claude plugin validate plugins/coord-ui` and `claude plugin test plugins/coord-ui`.
 
@@ -98,7 +125,7 @@ The watcher subscribes to Herdr events and re-reads state every 10 s as a fallba
 Claude Code asks once per **repository** (worktrees inherit the main repo's trust). A worker of a not-yet-trusted repo stops at the dialog: `coord launch` reports it, the watcher notifies, and **you** accept it in the worker pane, then run `coord kick <task>`. coord never answers that dialog.
 
 ## Files
-`$COORD_HOME/registry.json` (coordinator-owned), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}`, `events.jsonl`, `inbox.jsonl`, `watcher.log`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
+`$COORD_HOME/registry.json` (coordinator-owned), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}`, `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`, `inbox.read.json`), `todo.jsonl`, `watcher.log`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
 
 ## Demo
 `scripts/demo-setup.sh` creates disposable repos in `$COORD_DEMO_DIR` (default `~/coord-demo`) and `COORD_HOME=~/.local/share/coord-demo`. Remove the demo when done (after `coord watch stop` with that COORD_HOME): close the `coord-demo` Herdr tab, then delete the demo dir and `~/.local/share/coord-demo`.

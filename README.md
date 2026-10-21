@@ -20,11 +20,22 @@ repo notes, tasks, results and memory stay on your machine and never go into thi
   exceptional = Fable 5.1 / high. The coordinator picks a tier per task. `coord verify` checks the model
   and effort the worker actually ran on against its transcript.
 - **Watcher and inbox**: `coord watch` is a deterministic daemon. It follows Herdr events and worker
-  reports and appends notifications to `inbox.jsonl`. A background `coord inbox --wait` in the coordinator
-  session wakes it up. Nobody polls the workers.
+  reports and appends notifications to `inbox.jsonl`. A background `coord inbox --wait --actionable` in the
+  coordinator session wakes it up only for events that need action (a final, blocked or failed report, a
+  dialog, an exit, an idle turn without a report). Progress reports are logged but do not wake it. Nobody
+  polls the workers.
+- **Short reports and the todo list**: a worker's final report carries a one-line `--headline`, the
+  actions only you can take (`--needs-user`) and evidence `--link`s. The coordinator reads them with
+  `coord show <task> --brief`, has a sub-agent review the diff and re-run the validation, and puts every
+  hand-off to you on a numbered `coord todo` list that the `/workers` pane and the status line show.
 - **coord-ui mod** (`plugins/coord-ui`): loaded into the coordinator and every worker; it blocks pushes, `gh`, `az`, live Terraform, AKS, AI commit trailers and discarding uncommitted work, and gives the coordinator a `/workers` pane and a status line.
 
 `docs/OPERATING.md` is the command reference.
+
+Every gate in coord (what wakes the coordinator, what a report must carry, what becomes a todo) works on
+enumerated, typed fields that `bin/coord` validates (event kinds, report states, length-capped report
+fields), never on matching words in free text or Markdown headings. Unknown event kinds wake the coordinator
+rather than being dropped.
 
 ## Prerequisites
 

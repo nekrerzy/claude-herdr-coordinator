@@ -543,7 +543,7 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
         "## Coordination files",
         f"- Progress (append): `{d / 'progress.md'}`",
         f"- Result (write when done): `{d / 'result.md'}`",
-        '- Report state with `coord report --state <state> --summary "..."`',
+        "- Report with `coord report` (progress: `--summary`; blocked/final: `--headline`, see Reporting)",
         "",
     ]
     lines.append((TOOL_DIR / "prompts" / "worker.md").read_text())
