@@ -876,16 +876,35 @@ def ensure_workers_tab(policy: dict) -> str:
     return anchor
 
 
-def new_worker_pane(anchor: str, cwd: str, env: dict[str, str]) -> str:
-    layout = herdr("pane", "layout", "--pane", anchor)["result"]["layout"]
-    biggest = max(layout["panes"], key=lambda p: p["rect"]["width"] * p["rect"]["height"])
-    rect = biggest["rect"]
-    direction = "right" if rect["width"] > rect["height"] * 2.2 else "down"
+def new_worker_tab(label: str, cwd: str, env: dict[str, str]) -> tuple[str, str]:
+    """Open a tab of its own for one worker; return (tab_id, pane_id)."""
     env_args: list[str] = []
     for k, v in env.items():
         env_args += ["--env", f"{k}={v}"]
-    res = herdr("pane", "split", biggest["pane_id"], "--direction", direction, "--cwd", cwd, "--no-focus", *env_args)
-    return res["result"]["pane"]["pane_id"]
+    res = herdr(
+        "tab",
+        "create",
+        "--workspace",
+        os.environ["HERDR_WORKSPACE_ID"],
+        "--label",
+        label,
+        "--cwd",
+        cwd,
+        "--no-focus",
+        *env_args,
+    )["result"]
+    return res["tab"]["tab_id"], res["root_pane"]["pane_id"]
+
+
+def close_worker_view(worker: dict) -> None:
+    """Close the worker's own tab, or its pane for workers launched before tabs."""
+    if worker.get("tab_id"):
+        try:
+            herdr("tab", "close", worker["tab_id"])
+        except HerdrError:
+            pass
+    elif pane_exists(worker["pane_id"]):
+        herdr("pane", "close", worker["pane_id"])
 
 
 def start_worker(
@@ -966,11 +985,12 @@ def start_worker(
             print(
                 f"note: {p['source']} has uncommitted changes the worker will NOT see: {len(p['source_dirty'])} path(s)"
             )
-    anchor = ensure_workers_tab(policy)
-    pane = new_worker_pane(anchor, cwd, env)
+    ensure_workers_tab(policy)
+    tab, pane = new_worker_tab(tid, cwd, env)
     worker = {
         "agent_name": agent_name,
         "pane_id": pane,
+        "tab_id": tab,
         "session_id": None if fork_from else session_id,
         "fork_from": fork_from,
         "resumed_from": resume,
@@ -1115,7 +1135,7 @@ def cmd_kick(args: argparse.Namespace) -> None:
 
 
 def stop_worker(task: dict, force: bool) -> None:
-    """Ask a live worker to exit (Esc, then /exit), then close the pane coord created."""
+    """Ask a live worker to exit (Esc, then /exit), then close the tab coord opened for it."""
     worker = task["worker"]
     pane = worker["pane_id"]
     live, _ = live_state(task, live_agents())
@@ -1137,8 +1157,7 @@ def stop_worker(task: dict, force: bool) -> None:
         if pane in live_agents():
             herdr("agent", "send-keys", pane, "ctrl+c", "ctrl+c")
             time.sleep(2)
-    if pane_exists(pane):
-        herdr("pane", "close", pane)
+    close_worker_view(worker)
 
 
 def cmd_cancel(args: argparse.Namespace) -> None:
@@ -1187,7 +1206,7 @@ def cmd_relaunch(args: argparse.Namespace) -> None:
                 raise CoordError(f"{tid} worker is live ({live}); pass --stop to stop it first")
             stop_worker(task, force=args.force)
         elif live == "exited":
-            herdr("pane", "close", task["worker"]["pane_id"])
+            close_worker_view(task["worker"])
         check_capacity(load_registry(), task, live_agents(), policy, args.allow_overlap)
         before = (task["model"], task["effort"])
         if args.model or args.effort or args.tier:

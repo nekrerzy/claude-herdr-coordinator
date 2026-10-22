@@ -13,8 +13,9 @@ repo notes, tasks, results and memory stay on your machine and never go into thi
 - **Coordinator**: started with `coord-coordinator` in a Herdr pane (Opus 5.5, medium effort, advisor off).
   It follows `prompts/coordinator.md`, which `CLAUDE.md` includes. It is the only agent that starts or
   stops workers.
-- **Workers**: up to `max_active_workers` (default 3) interactive Claude Code sessions in a `coord-workers`
-  Herdr tab. Each one gets a rendered brief plus `prompts/worker.md`, its own worktree, port range and TMPDIR.
+- **Workers**: up to `max_active_workers` (default 3) interactive Claude Code sessions, each in a Herdr tab of its
+  own named after the task (the `coord-workers` tab keeps the watcher log). Each one gets a rendered brief plus
+  `prompts/worker.md`, its own worktree, port range and TMPDIR.
   It reports through `coord report`.
 - **Tiers** (`policy.json`): routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high,
   exceptional = Fable 5.1 / high. The coordinator picks a tier per task. `coord verify` checks the model
