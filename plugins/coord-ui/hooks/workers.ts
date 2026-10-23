@@ -52,6 +52,7 @@ export function parseRows(stdout: string): WorkerRow[] {
       report: s('report'),
       next: s('next'),
       headline: s('headline'),
+      ctx: s('ctx'),
     }
   })
 }

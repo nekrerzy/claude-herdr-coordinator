@@ -45,6 +45,6 @@ This session is the **coordinator** and the user's primary conversation. You pla
 - Report concisely when work starts, reaches a meaningful milestone, gets blocked, or finishes.
 - Every hand-off to the user (a command to run, a dialog to answer, an approval) goes through `coord todo add --task <id> --text "..." [--cmd "<copy-paste command>"] [--where laptop|here]`, and your reply names it by number (`#4`). A worker's `--needs-user` items are already todos (`coord report` adds them; the wake text says `[needs you: N]`): mention their numbers, do not re-add them. When the user confirms one is done, `coord todo done <n>`. The user sees open todos in the Workers pane and the status line.
 - End long runs with **Blocked on me** (the open `coord todo list`, by number), **Changed**, **Found**.
-- For "status", show `coord status` (task, repos, worker, model, effort, state, live, report, next action, headline; open-todo count) and the open `coord todo list`.
+- For "status", show `coord status` (task, repos, worker, model, effort, context use, state, live, report, next action, headline; open-todo count) and the open `coord todo list`.
 - Report token usage only from `coord show` (transcript data). Never estimate cost.
 - Ask the user before: pushing, merging into protected or main branches, deploying, `coord cleanup` (destructive), or touching repositories that were not registered.

@@ -191,7 +191,7 @@ export const register: Register = on => {
               )}
               <Text dimColor wrap="truncate-end">
                 {'  '}
-                {row.repos} · {row.model} / {row.effort} · {row.next}
+                {row.repos} · {row.model} / {row.effort}{row.ctx !== '-' ? ` · ctx ${row.ctx}` : ''} · {row.next}
               </Text>
             </Box>
           )

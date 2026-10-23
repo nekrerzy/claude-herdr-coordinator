@@ -13,6 +13,7 @@ function row(over: Partial<WorkerRow>): WorkerRow {
     worker: 'w001-x@w1:p2',
     model: 'opus-5-5 ✓',
     effort: 'high ✓',
+    ctx: '-',
     state: 'running',
     live: 'working',
     report: 'running',

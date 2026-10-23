@@ -10,6 +10,8 @@ export type WorkerRow = {
   report: string
   next: string
   headline: string
+  /** Context window use, e.g. `212k/1M 21%`, or `-`. */
+  ctx: string
 }
 
 /** One open item of `coord todo list --json`: an action only the user can take. */

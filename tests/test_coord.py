@@ -628,3 +628,44 @@ def test_needs_user_todos_exist_before_the_report(coord, monkeypatch):
     monkeypatch.setattr(coord, "add_todos", broken)
     assert coord.main(["report", "--state", "ready_for_review", "--headline", "h", "--needs-user", "push"]) == 1
     assert coord.read_report(tid) is None  # no report the watcher could see without its todos
+
+
+def test_context_usage_from_latest_request(coord, monkeypatch):
+    proj = coord.CLAUDE_PROJECTS / "p"
+    proj.mkdir(parents=True)
+    rows = [
+        {
+            "type": "assistant",
+            "requestId": "r1",
+            "message": {
+                "model": "claude-opus-5-5",
+                "usage": {
+                    "input_tokens": 10,
+                    "cache_read_input_tokens": 50_000,
+                    "cache_creation_input_tokens": 0,
+                    "output_tokens": 5,
+                },
+            },
+        },
+        {
+            "type": "assistant",
+            "requestId": "r2",
+            "message": {
+                "model": "claude-opus-5-5",
+                "usage": {
+                    "input_tokens": 1_000,
+                    "cache_read_input_tokens": 200_000,
+                    "cache_creation_input_tokens": 11_000,
+                    "output_tokens": 9,
+                },
+            },
+        },
+    ]
+    (proj / "s1.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    ctx = coord.observe_session("s1")["context"]
+    assert ctx == {"tokens": 212_000, "window": 1_000_000}
+    assert coord.context_text(ctx) == "212k/1M 21%"
+    assert coord.context_text(None) == "-"
+    assert coord.context_window("claude-haiku-5-5") == 200_000
+    monkeypatch.setenv("COORD_CONTEXT_WINDOW", "500000")
+    assert coord.context_window("claude-opus-5-5") == 500_000

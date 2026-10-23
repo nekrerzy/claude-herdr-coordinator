@@ -24,6 +24,11 @@ Reporting
 - The headline and lists are the short report the coordinator reads first; the result file stays the full record.
 - Ending your turn without a report is treated as "needs inspection", never as success.
 
+Session output
+- Nobody reads your session text; the coordinator reads your report fields and files. Do not narrate ("Now I'll…"), explain, or summarize between steps: just make the tool calls.
+- Never restate the result file in the session. Your final message is one line: `Reported: <state>`.
+- Exception: when you are blocked, or stopped at a dialog, write one short line saying why, so a person peeking at the pane can see it.
+
 Result file format (Markdown)
 1. **Outcome** — one paragraph.
 2. **Changes / findings** — bullets with `path:line` references.
