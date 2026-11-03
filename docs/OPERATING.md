@@ -102,7 +102,7 @@ Wake-ups per consumer: the coordinator keeps `$COORD_HOME/inbox.cursor`; each st
 
 ## Board
 
-`coord board [--stream S] [--all] [--once]` shows workers, leads and hand-offs as columns: Needs you, Working, Review, Done (24h; `--all` for older), Idle (exited and idle_no_report are marked, not success). Keys: `q`, `s` stream filter, `a` all/24h, `r` redraw. Read-only. `coord board --pane` opens it in a Herdr tab labelled `board` (not focused; reused if present).
+`coord board [--stream S] [--all] [--once]` shows workers, leads and hand-offs as columns: Needs you, Working, Review, Done (24h; `--all` for older and to lift the 8-card cap per column), Idle (exited and idle_no_report are marked, not success). Keys: `q`, `s` stream filter, `a` all/24h, `r` redraw. Read-only. `coord board --pane` opens it in a Herdr tab labelled `board` (not focused; reused if present).
 
 ## Model and effort
 Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.1 / high.

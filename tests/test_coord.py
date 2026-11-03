@@ -32,6 +32,8 @@ if args[:2] == ["tab", "create"]:
         )
     json.dump(state, open(os.environ["FAKE_HERDR_STATE"], "w"))
     print(json.dumps({"result": {"tab": {"tab_id": f"w1:t{n}"}, "root_pane": {"pane_id": f"w1:p{n}"}}}))
+elif args[:2] == ["tab", "list"]:
+    print(json.dumps({"result": {"tabs": state.get("tabs", [])}}))
 elif args[:2] == ["pane", "read"]:
     print(state.get("screen", ""))
 elif args[:2] == ["agent", "start"] and state.get("start_error"):
@@ -1397,18 +1399,72 @@ def test_board_empty_state(coord, capsys):
     assert "q quit" in out
 
 
+def board_calls():
+    return [json.loads(ln) for ln in Path(os.environ["FAKE_HERDR_STATE"] + ".calls").read_text().splitlines()]
+
+
 def test_board_pane_opens_once(coord, capsys, monkeypatch):
     monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
     capsys.readouterr()
     run(coord, "board", "--pane")
     assert "board opened" in capsys.readouterr().out
-    calls = [json.loads(ln) for ln in Path(os.environ["FAKE_HERDR_STATE"] + ".calls").read_text().splitlines()]
+    calls = board_calls()
     create = next(c for c in calls if c[:2] == ["tab", "create"])
     assert "board" in create and "--no-focus" in create
-    run_call = next(c for c in calls if c[:2] == ["pane", "run"])
-    assert run_call[-1].endswith("coord board")
+    assert next(c for c in calls if c[:2] == ["pane", "run"])[-1].endswith("coord board")
     pane = coord.load_registry()["board_tab"]["pane"]
     coord.set_herdr([], panes=[pane])
     run(coord, "board", "--pane")
     assert "already open" in capsys.readouterr().out
-    assert sum(1 for c in calls if c[:2] == ["tab", "create"]) == 1
+    assert sum(1 for c in board_calls() if c[:2] == ["tab", "create"]) == 1  # captured after the second run
+
+
+def test_board_pane_reuses_a_labelled_tab(coord, capsys, monkeypatch):
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    coord.set_herdr([], tabs=[{"tab_id": "w1:t7", "label": "other"}, {"tab_id": "w1:t9", "label": "board"}])
+    capsys.readouterr()
+    run(coord, "board", "--pane")
+    assert "already open: tab w1:t9" in capsys.readouterr().out
+    assert not any(c[:2] == ["tab", "create"] for c in board_calls())
+
+
+def test_board_uses_unsynced_report_state(coord, capsys):
+    pane, _ = board_task(coord, "t-rep", "running", "map", headline="done, review me")
+    with coord.registry_edit() as reg:
+        reg["tasks"]["t-rep"]["synced_report_seq"] = 0
+    (coord.task_dir("t-rep") / "status.json").write_text(
+        json.dumps({"state": "ready_for_review", "headline": "done, review me", "ts": coord.now_iso(), "seq": 3})
+    )
+    coord.set_herdr([agent(pane, "idle", 1, session="s-t-rep")], panes=[pane])
+    before = (coord.HOME / "registry.json").read_bytes()
+    out = board_out(coord, capsys, "--width", "80")
+    assert "t-rep" in column(out, "Review") and "idle_no_report" not in out
+    assert (coord.HOME / "registry.json").read_bytes() == before  # no write
+    with coord.registry_edit() as reg:
+        reg["tasks"]["t-rep"]["synced_report_seq"] = 3  # already synced: the registry state (running) stands
+    assert "idle_no_report" in column(board_out(coord, capsys, "--width", "80"), "Idle")
+
+
+def test_board_header_counts(coord, capsys):
+    board_fixture(coord)
+    out = board_out(coord, capsys, "--width", "80")
+    assert "across 2 streams" in out.splitlines()[0]
+    out = board_out(coord, capsys, "--stream", "other", "--width", "80")
+    assert "0 open todos" in out.splitlines()[0] and "across 1 stream " in out.splitlines()[0]
+    coord.set_herdr([agent("w1:t-run", "working", 1, session="s-t-run")], panes=["w1:t-run"])
+    assert "1 agent across" in board_out(coord, capsys, "--stream", "map").splitlines()[0]
+
+
+def test_board_sorts_newest_first_and_caps_columns(coord, capsys):
+    for i in range(11):
+        board_task(coord, f"r{i:02d}", "ready_for_review", "map", age_h=i + 1)
+    coord.set_herdr([], panes=[])
+    make_stream(coord, "map")
+    out = board_out(coord, capsys, "--width", "80")
+    review = column(out, "Review")
+    assert "Review (11)" in review and review.index("r00") < review.index("r07")
+    assert "r08" not in review and "+3 more (coord status" in review
+    full = column(board_out(coord, capsys, "--all", "--width", "80"), "Review")
+    assert "r10" in full and "more" not in full
+    wide = board_out(coord, capsys, "--width", "120")
+    assert "+3 more" in wide and "r08" not in wide
