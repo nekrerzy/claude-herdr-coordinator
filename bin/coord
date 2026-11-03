@@ -2595,6 +2595,374 @@ def cmd_resume(args: argparse.Namespace) -> None:
     print(f"{len(unread)} unread notification(s); run `coord inbox`")
 
 
+# ------------------------------------------------------------------- board
+
+BOARD_COLUMNS = ("Needs you", "Working", "Review", "Done", "Idle")
+BOARD_SYMBOLS = {"Needs you": "!", "Working": "●", "Review": "◆", "Done": "✓", "Idle": "○"}
+BOARD_WIDE = 100  # columns side by side from this terminal width up; stacked below
+BOARD_DONE_WINDOW = 24 * 3600
+BOARD_REFRESH = 15  # redraw at least this often (seconds)
+BOARD_POLL = 2  # mtime check interval (seconds)
+
+
+def iso_age(ts: str | None) -> float | None:
+    """Seconds since an ISO timestamp, or None if absent or unparsable."""
+    try:
+        return max(0.0, time.time() - datetime.fromisoformat(ts).timestamp()) if ts else None
+    except (ValueError, TypeError):
+        return None
+
+
+def age_text(seconds: float | None) -> str:
+    if seconds is None:
+        return "seen -"
+    if seconds < 60:
+        return "seen now"
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"seen {int(seconds // size)}{unit} ago"
+    return "seen now"
+
+
+def clip(text: str, width: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[: max(width - 1, 0)] + "…"
+
+
+def board_context(session_id: str | None, cache: dict) -> str | None:
+    """Context % from the transcript; re-read only when the transcript file changed."""
+    path = transcript_path(session_id)
+    if not path:
+        return None
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (session_id, st.st_mtime_ns, st.st_size)
+    if key not in cache:
+        if len(cache) > 64:
+            cache.clear()
+        ctx = observe_session(session_id).get("context")
+        cache[key] = f"{round(100 * ctx['tokens'] / ctx['window'])}%" if ctx else None
+    return cache[key]
+
+
+def board_data(stream: str | None = None, show_all: bool = False, cache: dict | None = None) -> dict:
+    """Read-only snapshot for the board: cards per column plus header facts. Never writes state."""
+    cache = {} if cache is None else cache
+    if stream:
+        load_stream(stream)
+    reg = load_registry()
+    agents = agents_or_none()
+    cols: dict[str, list[dict]] = {c: [] for c in BOARD_COLUMNS}
+    live_agent_streams: set[str] = set()
+    n_agents = 0
+
+    def card(tag: str | None, ident: str, text: str, model: str, age: float | None, ctx: str | None, mark: str = ""):
+        return {
+            "stream": tag or "-",
+            "id": ident,
+            "text": text,
+            "model": model,
+            "seen": age_text(age),
+            "ctx": ctx,
+            "mark": mark,
+            "age": age if age is not None else float("inf"),
+        }
+
+    for tid, task in reg["tasks"].items():
+        if stream and task.get("stream") != stream:
+            continue
+        state = task["state"]
+        if state in ("planned", "cancelled"):
+            continue
+        report = read_report(tid) or {}
+        ages = [a for a in (iso_age(task.get("updated")), iso_age(report.get("ts"))) if a is not None]
+        age = min(ages) if ages else None
+        model = f"{short_model(task['model'])}/{task['effort']}"
+        title = report.get("headline") or task["title"]
+        worker = task.get("worker") or {}
+        live = live_state(task, agents)[0] if agents is not None and worker and state != "validated" else "unknown"
+        ctx = board_context(worker.get("session_id"), cache) if worker and state != "validated" else None
+        c = card(task.get("stream"), tid, title, model, age, ctx)
+        if worker and state != "validated" and live in AGENT_LIVE:
+            n_agents += 1
+            live_agent_streams.add(task.get("stream") or "-")
+        if state == "validated":
+            if show_all or (iso_age(task.get("updated")) or 0) <= BOARD_DONE_WINDOW:
+                cols["Done"].append(c)
+        elif state == "failed":
+            cols["Needs you"].append({**c, "mark": "✗ failed"})
+        elif state == "blocked" or live == "blocked":
+            cols["Needs you"].append({**c, "mark": "blocked_dialog" if live == "blocked" else "blocked"})
+        elif state == "ready_for_review":
+            cols["Review"].append(c)
+        elif state == "running":
+            if live in ("exited", "gone", "replaced"):
+                cols["Idle"].append({**c, "mark": f"✗ exited ({live}), not success"})
+            elif live in ("idle", "done"):
+                cols["Idle"].append({**c, "mark": "? idle_no_report, not success"})
+            else:
+                cols["Working"].append({**c, "mark": "" if live == "working" else "? live unknown"})
+
+    active = {t.get("stream") for t in reg["tasks"].values() if t["state"] in ACTIVE_STATES and t.get("worker")}
+    for path in sorted((HOME / "streams").glob("*/stream.json")):
+        try:
+            rec = read_json(path, {})
+            name = rec["name"]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if stream and name != stream:
+            continue
+        lead = rec.get("lead") or {}
+        status = str(lead.get("status", ""))
+        age = iso_age(lead.get("started"))
+        model = f"{short_model(lead.get('model'))}/{lead.get('effort')}" if lead.get("model") else "-"
+        ident = lead_name(name)
+        if not lead.get("pane") and not lead.get("session_id"):
+            continue
+        state, raw = lead_state(rec, agents) if agents is not None else ("live", "unknown")
+        if status.startswith("start_error"):
+            cols["Needs you"].append(card(name, ident, "lead startup blocked: " + status, model, age, None, "blocked"))
+        elif state == "live" and raw == "blocked":
+            cols["Needs you"].append(card(name, ident, "lead at a startup dialog", model, age, None, "blocked_dialog"))
+        elif state == "live":
+            n_agents += 1
+            live_agent_streams.add(name)
+            ctx = board_context(lead.get("session_id"), cache)
+            if name not in active:
+                cols["Idle"].append(
+                    card(name, ident, rec.get("description") or "lead, no running task", model, age, ctx)
+                )
+
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for t in open_todos():
+        if stream and t.get("stream") != stream:
+            continue
+        key = ("task", t["task"]) if t.get("task") else ("stream", t.get("stream") or "-")
+        groups.setdefault(key, []).append(t)
+    for (kind, ident), items in groups.items():
+        tag = items[0].get("stream") or (reg["tasks"].get(ident, {}).get("stream") if kind == "task" else None)
+        nums = ",".join(f"#{t['id']}" for t in items[:4]) + ("…" if len(items) > 4 else "")
+        newest = min((a for a in (iso_age(t.get("ts")) for t in items) if a is not None), default=None)
+        label = ident if kind == "task" else f"stream {ident}"
+        cols["Needs you"].append(
+            card(
+                tag,
+                label,
+                f"{len(items)} todo{'s' if len(items) > 1 else ''} {nums}: {items[0]['text']}",
+                "-",
+                newest,
+                None,
+                "todo",
+            )
+        )
+    streams = sorted(live_agent_streams - {"-"})
+    return {
+        "columns": cols,
+        "agents": n_agents,
+        "streams": len(streams),
+        "watcher": bool(watcher_pid()),
+        "todos": len(open_todos()),
+        "herdr": agents is not None,
+        "filter": stream,
+        "all": show_all,
+    }
+
+
+def card_lines(c: dict, width: int) -> list[str]:
+    """One card as fixed-width lines (no borders beyond a leading rule)."""
+    head = f"{c['stream']} {c['id']}"
+    meta = " · ".join(
+        x for x in (c["model"] if c["model"] != "-" else "", c["seen"], f"ctx {c['ctx']}" if c["ctx"] else "") if x
+    )
+    lines = [clip(head, width), clip(c["text"], width), clip(meta, width)]
+    if c["mark"] and c["mark"] != "todo":
+        lines.append(clip(f"[{c['mark']}]", width))
+    return lines
+
+
+def board_header(data: dict) -> str:
+    flt = f" · stream {data['filter']}" if data["filter"] else ""
+    herdr_note = "" if data["herdr"] else " · herdr unreachable"
+    return (
+        f"coord board · {data['agents']} agents across {data['streams']} streams · "
+        f"watcher {'running' if data['watcher'] else 'STOPPED'} · {data['todos']} open todos{flt}{herdr_note}"
+    )
+
+
+def board_footer(data: dict) -> str:
+    return f"q quit · s stream: {data['filter'] or 'all'} · a done: {'all' if data['all'] else '24h'} · r redraw"
+
+
+def render_board(data: dict, width: int = 100) -> list[str]:
+    """Plain-text frame: columns side by side from BOARD_WIDE columns up, stacked sections below."""
+    cols = data["columns"]
+    out = [board_header(data), ""]
+    if width >= BOARD_WIDE:
+        gap = 2
+        cw = (width - gap * (len(BOARD_COLUMNS) - 1)) // len(BOARD_COLUMNS)
+        blocks = []
+        for name in BOARD_COLUMNS:
+            block = [f"{BOARD_SYMBOLS[name]} {name} ({len(cols[name])})".ljust(cw), "─" * cw]
+            for c in cols[name]:
+                block += [ln.ljust(cw) for ln in card_lines(c, cw)] + [" " * cw]
+            if not cols[name]:
+                block.append("(none)".ljust(cw))
+            blocks.append(block)
+        for row in range(max(len(b) for b in blocks)):
+            line = (" " * gap).join(b[row] if row < len(b) else " " * cw for b in blocks)
+            out.append(line.rstrip())
+    else:
+        for name in BOARD_COLUMNS:
+            out.append(f"{BOARD_SYMBOLS[name]} {name} ({len(cols[name])})")
+            for c in cols[name]:
+                out += ["  " + ln for ln in card_lines(c, max(width - 2, 10))]
+            if not cols[name]:
+                out.append("  (none)")
+            out.append("")
+    if not any(cols.values()):
+        out += ["", "nothing on the board yet"]
+    out += ["", board_footer(data)]
+    return out
+
+
+def board_signature() -> tuple:
+    paths = [
+        HOME / "registry.json",
+        HOME / "inbox.jsonl",
+        HOME / "todo.jsonl",
+        *(HOME / "streams").glob("*/stream.json"),
+    ]
+    sig = []
+    for p in paths:
+        try:
+            sig.append((str(p), p.stat().st_mtime_ns))
+        except OSError:
+            sig.append((str(p), 0))
+    return tuple(sig)
+
+
+def board_live(stream: str | None, show_all: bool, width_override: int | None) -> None:
+    import curses
+
+    cache: dict = {}
+
+    def loop(scr: Any) -> None:
+        nonlocal stream, show_all
+        streams: list[str | None] = [None]
+        curses.curs_set(0)
+        scr.timeout(200)
+        colors = {}
+        if curses.has_colors():
+            curses.use_default_colors()
+            for i, (name, col) in enumerate(
+                zip(
+                    BOARD_COLUMNS,
+                    (
+                        curses.COLOR_RED,
+                        curses.COLOR_GREEN,
+                        curses.COLOR_YELLOW,
+                        curses.COLOR_CYAN,
+                        curses.COLOR_MAGENTA,
+                    ),
+                    strict=True,
+                ),
+                1,
+            ):
+                curses.init_pair(i, col, -1)
+                colors[name] = curses.color_pair(i)
+        frame: list[str] = []
+        sig, drawn, polled, top = None, 0.0, 0.0, 0
+        dirty = True
+        while True:
+            now = time.time()
+            if now - polled >= BOARD_POLL:
+                polled = now
+                new = board_signature()
+                dirty = dirty or new != sig
+                sig = new
+            if dirty or now - drawn >= BOARD_REFRESH:
+                try:
+                    data = board_data(stream, show_all, cache)
+                    frame = render_board(data, width_override or scr.getmaxyx()[1] - 1)
+                except CoordError as exc:
+                    frame = [f"coord: {exc}", "", "q quit"]
+                drawn, dirty = now, False
+                scr.erase()
+                h, w = scr.getmaxyx()
+                top = max(0, min(top, len(frame) - (h - 1)))
+                for y, line in enumerate(frame[top : top + h - 1]):
+                    attr = 0
+                    for name in BOARD_COLUMNS:
+                        if line.lstrip().startswith(BOARD_SYMBOLS[name] + " " + name):
+                            attr = colors.get(name, 0) | curses.A_BOLD
+                    try:
+                        scr.addstr(y, 0, line[: w - 1], attr)
+                    except curses.error:
+                        pass
+                scr.refresh()
+            key = scr.getch()
+            if key in (ord("q"), 27):
+                return
+            if key == ord("s"):
+                streams = [None, *sorted(p.parent.name for p in (HOME / "streams").glob("*/stream.json"))]
+                stream = streams[(streams.index(stream) + 1) % len(streams)] if stream in streams else None
+                dirty = True
+            elif key == ord("a"):
+                show_all, dirty = not show_all, True
+            elif key in (ord("r"), curses.KEY_RESIZE):
+                dirty = True
+            elif key in (curses.KEY_DOWN, ord("j")):
+                top, dirty = top + 1, True
+            elif key in (curses.KEY_UP, ord("k")):
+                top, dirty = max(0, top - 1), True
+
+    curses.wrapper(loop)
+
+
+def board_pane() -> None:
+    """Open `coord board` in a non-focused Herdr tab labelled `board`, unless one is already recorded and alive."""
+    guard_not_worker()
+    guard_herdr()
+    tab = load_registry().get("board_tab") or {}
+    if tab.get("pane") and pane_exists(tab["pane"]):
+        print(f"board already open: tab {tab.get('tab_id')} pane {tab['pane']}")
+        return
+    res = herdr(
+        "tab", "create", "--workspace", os.environ["HERDR_WORKSPACE_ID"], "--label", "board",
+        "--cwd", str(HOME), "--env", f"COORD_HOME={HOME}", "--no-focus",
+    )["result"]  # fmt: skip
+    pane = res["root_pane"]["pane_id"]
+    with registry_edit() as reg:
+        reg["board_tab"] = {"tab_id": res["tab"]["tab_id"], "pane": pane, "created": now_iso()}
+    time.sleep(0.5)
+    herdr("pane", "run", pane, f"{shlex.quote(str(TOOL_DIR / 'bin' / 'coord'))} board")
+    print(f"board opened: tab {res['tab']['tab_id']} pane {pane}")
+
+
+def cmd_board(args: argparse.Namespace) -> None:
+    if args.pane:
+        board_pane()
+        return
+    if args.stream:
+        load_stream(args.stream)
+    if args.once or not sys.stdout.isatty() or not sys.stdin.isatty():
+        width = args.width or shutil.get_terminal_size((120, 24)).columns
+        print("\n".join(render_board(board_data(args.stream, args.all), width)))
+        return
+    try:
+        board_live(args.stream, args.all, args.width)
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:  # curses unavailable or the terminal is unusable: one plain frame
+        if isinstance(exc, CoordError):
+            raise
+        print(f"coord: live view unavailable ({exc}); plain frame:", file=sys.stderr)
+        width = args.width or shutil.get_terminal_size((120, 24)).columns
+        print("\n".join(render_board(board_data(args.stream, args.all), width)))
+
+
 # ------------------------------------------------------- install / doctor
 
 LINKED = ("coord", "coord-coordinator")
@@ -2955,6 +3323,14 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--no-sync", action="store_true")
     st.add_argument("--stream", help="only this workstream's tasks")
     st.set_defaults(fn=cmd_status)
+
+    bd = sub.add_parser("board", help="live kanban of workers, leads and hand-offs (read-only)")
+    bd.add_argument("--stream", help="only this workstream")
+    bd.add_argument("--all", action="store_true", help="also show validated tasks older than 24h")
+    bd.add_argument("--once", action="store_true", help="print one frame and exit")
+    bd.add_argument("--width", type=int, help="frame width (default: terminal width)")
+    bd.add_argument("--pane", action="store_true", help="open the board in a new Herdr tab labelled `board`")
+    bd.set_defaults(fn=cmd_board)
 
     sh = sub.add_parser("show")
     sh.add_argument("task")
