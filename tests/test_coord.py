@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -34,7 +36,7 @@ elif args[:2] == ["pane", "read"]:
     print(state.get("screen", ""))
 elif args[:2] == ["agent", "start"] and state.get("start_error"):
     err(state["start_error"])
-elif args[:2] in (["agent", "start"], ["agent", "prompt"], ["tab", "close"], ["agent", "send-keys"]):
+elif args[:2] in (["agent", "start"], ["agent", "prompt"], ["tab", "close"], ["agent", "send-keys"], ["pane", "run"]):
     print(json.dumps({"result": {}}))
 elif args[:2] == ["agent", "list"]:
     print(json.dumps({"result": {"agents": state["agents"]}}))
@@ -1259,3 +1261,154 @@ def test_coord_lead_plugin_layout():
     skill = (plugin / "skills" / "lead-protocol" / "SKILL.md").read_text()
     assert skill.startswith("---\nname: lead-protocol\n")
     assert "coord inbox --wait --actionable --stream $COORD_STREAM" in skill and "lead-rules.md" in skill
+
+
+# ------------------------------------------------------------------- board
+
+
+def board_task(coord, tid, state, stream=None, live=None, age_h=1, headline=None):
+    """Insert a task straight into the registry; `live` is the Herdr agent status of its pane (None: no agent)."""
+    ts = datetime.fromtimestamp(time.time() - age_h * 3600, UTC).isoformat()
+    pane = f"w1:{tid}"
+    task = {
+        "id": tid, "title": f"title {tid}", "model": "claude-sonnet-5-5", "effort": "medium", "state": state,
+        "stream": stream, "updated": ts, "repos": [], "worker": {"pane_id": pane, "session_id": f"s-{tid}"},
+    }  # fmt: skip
+    with coord.registry_edit() as reg:
+        reg["tasks"][tid] = task
+    if headline:
+        d = coord.task_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "status.json").write_text(json.dumps({"state": state, "headline": headline, "ts": ts, "seq": 1}))
+    return pane, live
+
+
+def board_fixture(coord):
+    specs = [
+        ("t-run", "running", "map", "working", 1),
+        ("t-blk", "blocked", "map", "blocked", 1),
+        ("t-rev", "ready_for_review", "other", "idle", 1),
+        ("t-new", "validated", "map", None, 2),
+        ("t-old", "validated", "map", None, 72),
+        ("t-idle", "running", "other", "idle", 1),
+        ("t-exit", "running", "other", None, 1),
+    ]
+    agents = []
+    for tid, state, stream, live, age in specs:
+        pane, live = board_task(coord, tid, state, stream, live, age, headline=f"headline {tid}")
+        if live:
+            agents.append(agent(pane, live, 1, session=f"s-{tid}"))
+    coord.set_herdr(agents, panes=[f"w1:{t[0]}" for t in specs])
+    make_stream(coord, "map")
+    make_stream(coord, "other")
+    with coord.edit_stream("map") as rec:
+        rec["lead"] = {"session_id": "ls", "pane": "w1:lead", "tab": "w1:lt", "model": "claude-opus-5-5",
+                       "effort": "medium", "started": coord.now_iso(), "status": "kicked"}  # fmt: skip
+    coord.add_todos("t-blk", [("answer the dialog", None, None), ("second thing", None, None)], "t", "map")
+
+
+def board_out(coord, capsys, *argv):
+    capsys.readouterr()
+    run(coord, "board", "--once", *argv)
+    return capsys.readouterr().out
+
+
+def column(out, name):
+    """Lines of one column in a stacked (narrow) frame."""
+    lines = out.splitlines()
+    start = next(i for i, ln in enumerate(lines) if f" {name} (" in ln)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i] and not lines[i].startswith(" ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def test_board_columns_from_fixture_state(coord, capsys):
+    board_fixture(coord)
+    out = board_out(coord, capsys, "--width", "80")
+    assert "Needs you (2)" in out and "Working (1)" in out and "Review (1)" in out and "Idle (2)" in out
+    needs, working = column(out, "Needs you"), column(out, "Working")
+    assert "t-blk" in needs and "[blocked_dialog]" in needs and "2 todos #1,#2: answer the dialog" in needs
+    assert "t-run" in working and "headline t-run" in working and "sonnet-5-5/medium" in working
+    assert "seen 1h ago" in working
+    assert "t-rev" in column(out, "Review")
+    done = column(out, "Done")
+    assert "t-new" in done and "t-old" not in done
+    idle = column(out, "Idle")
+    assert "lead-map" not in idle  # the lead has a running task
+    assert "[✗ exited" in idle and "[? idle_no_report" in idle and "t-exit" in idle and "t-idle" in idle
+    head = out.splitlines()[0]
+    assert "watcher STOPPED" in head and "2 open todos" in head and "agents across" in head
+
+
+def test_board_is_read_only(coord, capsys):
+    board_fixture(coord)
+    files = [coord.HOME / "registry.json", coord.HOME / "todo.jsonl", coord.HOME / "streams" / "map" / "stream.json"]
+    before = [p.read_bytes() for p in files]
+    board_out(coord, capsys)
+    assert [p.read_bytes() for p in files] == before
+    calls = Path(os.environ["FAKE_HERDR_STATE"] + ".calls").read_text()
+    assert all(json.loads(ln)[:2] in (["agent", "list"], ["pane", "get"]) for ln in calls.splitlines())
+
+
+def test_board_stream_filter(coord, capsys):
+    board_fixture(coord)
+    out = board_out(coord, capsys, "--stream", "other", "--width", "80")
+    assert "t-rev" in out and "t-idle" in out and "t-run" not in out and "t-blk" not in out
+    assert "stream other" in out.splitlines()[0]
+    assert coord.main(["board", "--once", "--stream", "nope"]) == 1
+
+
+def test_board_done_window_and_all(coord, capsys):
+    board_fixture(coord)
+    assert "t-old" not in board_out(coord, capsys, "--width", "80")
+    out = board_out(coord, capsys, "--all", "--width", "80")
+    assert "t-old" in column(out, "Done") and "Done (2)" in out and "done: all" in out
+
+
+def test_board_lead_columns(coord, capsys):
+    board_fixture(coord)
+    coord.set_herdr([agent("w1:lead", "idle", 1, session="ls")], panes=["w1:lead"])
+    with coord.registry_edit() as reg:
+        for t in reg["tasks"].values():
+            t["state"] = "validated"
+    out = board_out(coord, capsys, "--width", "80")
+    idle = column(out, "Idle")
+    assert "map lead-map" in idle and "opus-5-5/medium" in idle
+    with coord.edit_stream("map") as rec:
+        rec["lead"]["status"] = "start_error:timeout"
+    needs = column(board_out(coord, capsys, "--width", "80"), "Needs you")
+    assert "lead-map" in needs and "lead startup blocked" in needs
+
+
+def test_board_stacks_when_narrow_and_columns_when_wide(coord, capsys):
+    board_fixture(coord)
+    narrow = board_out(coord, capsys, "--width", "99")
+    assert all(f"{coord.BOARD_SYMBOLS[c]} {c} (" in narrow for c in coord.BOARD_COLUMNS)
+    assert not any("Working (" in ln and "Review (" in ln for ln in narrow.splitlines())
+    wide = board_out(coord, capsys, "--width", "100")
+    titles = next(ln for ln in wide.splitlines() if "Needs you (" in ln)
+    assert all(c in titles for c in coord.BOARD_COLUMNS)
+    assert all(len(ln) <= 100 for ln in wide.splitlines())
+
+
+def test_board_empty_state(coord, capsys):
+    out = board_out(coord, capsys, "--width", "80")
+    assert "0 agents across 0 streams" in out and "nothing on the board yet" in out
+    assert all(f"{c} (0)" in out for c in coord.BOARD_COLUMNS)
+    assert "q quit" in out
+
+
+def test_board_pane_opens_once(coord, capsys, monkeypatch):
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    capsys.readouterr()
+    run(coord, "board", "--pane")
+    assert "board opened" in capsys.readouterr().out
+    calls = [json.loads(ln) for ln in Path(os.environ["FAKE_HERDR_STATE"] + ".calls").read_text().splitlines()]
+    create = next(c for c in calls if c[:2] == ["tab", "create"])
+    assert "board" in create and "--no-focus" in create
+    run_call = next(c for c in calls if c[:2] == ["pane", "run"])
+    assert run_call[-1].endswith("coord board")
+    pane = coord.load_registry()["board_tab"]["pane"]
+    coord.set_herdr([], panes=[pane])
+    run(coord, "board", "--pane")
+    assert "already open" in capsys.readouterr().out
+    assert sum(1 for c in calls if c[:2] == ["tab", "create"]) == 1
