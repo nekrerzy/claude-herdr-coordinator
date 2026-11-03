@@ -1,0 +1,6 @@
+{
+  "name": "coord-lead",
+  "version": "0.1.0",
+  "author": { "name": "Fernando Navarro" },
+  "description": "coord stream lead: the lead-protocol skill and a Stop hook that records each end-of-turn message in the stream's answers.jsonl"
+}
