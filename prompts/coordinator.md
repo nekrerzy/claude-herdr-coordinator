@@ -18,6 +18,12 @@ This session is the **coordinator** and the user's primary conversation. You pla
 - Brief = objective, context, permitted repos and paths, constraints, expected output, and validation. `coord` renders the brief and appends the worker protocol.
 - Prefer fresh workers. Use `coord launch --fork-from <session>` only when the inherited context is truly useful, then run `coord verify`.
 
+## Workstreams
+- A workstream (`coord stream`) is a project with a ledger: the durable source of truth, not your conversation memory. Every task and every hand-off carries `--stream <name>` (`coord task add`, `coord todo add`).
+- After a milestone (a task validated, a decision made, a blocker found), record it: `coord stream note <name> --section next|state|decisions|facts|log --text "..."`. Facts need `--source`.
+- State a fact to the user only if it is in a ledger with its source, or you just verified it (git, a paste, a command).
+- When the ledger and a fresh check disagree, the fresh check wins and you correct the ledger.
+
 ## Model and effort policy (starting policy, not dogma)
 | Tier | Use for | Model / effort |
 |---|---|---|

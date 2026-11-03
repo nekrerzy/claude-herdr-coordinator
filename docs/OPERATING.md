@@ -68,6 +68,17 @@ Each `--needs-user` of a worker report becomes a todo at report time (source `re
 
 No text gates: every filter here (wake kinds, required headline, todo creation) works on enumerated, typed fields that `bin/coord` validates, never on words in free text or Markdown headings. The coordinator's review of the actual work runs in a sub-agent that reads `result.md`, the diff and re-runs the validation commands, and returns a verdict, at most 5 lines, and the commands with their exit codes (see `prompts/coordinator.md`).
 
+## Workstreams
+A workstream is a project tracked over time. Its ledger (`$COORD_HOME/streams/<name>/ledger.md`, sections `Next`, `State`, `Decisions`, `Facts`, `Log`) is the durable record; `stream.json` holds name, description, repos, created and `lead` (unused until phase 2).
+```bash
+coord stream add <name> --repo <repo> [--repo ...] [--description "..."]   # name [a-z][a-z0-9-]{0,31}; repos registered; never overwrites (an identical re-add is an error too)
+coord stream note <name> --section next|state|decisions|facts|log --text "..." [--source "..."]
+coord stream list | coord stream show <name> [--ledger-only]
+coord task add ... --stream <name>; coord todo add --stream <name> [--task <id>]
+coord status --stream <name>; coord todo list --stream <name>   # todo list prefixes [stream]
+```
+`next` and `state` replace their section; `decisions`, `facts` and `log` append `- YYYY-MM-DD <text> (source: <source>)`. `facts` refuse a missing `--source`. Writes take a per-stream lock and are atomic. `stream add` and `stream note` are coordinator-only. A todo with no `--stream` inherits its task's stream (including `--needs-user` items from worker reports).
+
 ## Model and effort
 Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.1 / high.
 ```bash

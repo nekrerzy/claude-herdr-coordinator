@@ -97,6 +97,23 @@ coord repo add mono ~/src/mono --kind monorepo --shared packages/contracts
   `~/.claude/projects/<clone path with / replaced by ->/memory/`. It is personal and tied to where you
   cloned the toolkit. Cloning to a different path starts with an empty memory.
 
+## Workstreams
+
+A workstream is one project you track over time (for example `map` or `bap-registry`). Each has a **ledger**, `$COORD_HOME/streams/<name>/ledger.md`: the durable source of truth for that project, so the coordinator never depends on conversation memory. Sections, in order: `## Next`, `## State`, `## Decisions`, `## Facts`, `## Log`.
+
+```bash
+coord stream add map --repo api --repo web --description "the map project"   # never overwrites
+coord stream note map --section next --text "ship the tile cache"            # next/state replace the section
+coord stream note map --section decisions --text "use Postgres"               # decisions/facts/log append a dated bullet
+coord stream note map --section facts --text "p95 is 120ms" --source "load test 2026-11-01"
+coord stream list                     # name, repos, ledger date, open todos, active tasks, first line of Next
+coord stream show map [--ledger-only] # the ledger, then its tasks and open todos
+coord task add ... --stream map       # also: coord todo add --stream map [--task ...]
+coord status --stream map             # also: coord todo list --stream map
+```
+
+Facts need a source: `--source` is required for `facts`, so every fact says where it came from. A todo without `--stream` inherits its task's stream; unknown stream names are errors; tasks and todos without a stream keep working.
+
 ## Claude Code settings it relies on
 
 Required:
