@@ -22,7 +22,16 @@ def err(code):
     print(json.dumps({"error": {"code": code, "message": code}}), file=sys.stderr); sys.exit(1)
 if args[:2] == ["tab", "create"]:
     n = sum(1 for _ in open(os.environ["FAKE_HERDR_STATE"] + ".calls"))
+    state["panes"].append(f"w1:p{n}")
+    if state.get("new_pane_agent"):  # an agent appears in the new pane (status given)
+        sess = {"value": "s-new"}
+        state["agents"].append(
+            {"pane_id": f"w1:p{n}", "agent": "claude", "agent_status": state["new_pane_agent"], "agent_session": sess}
+        )
+    json.dump(state, open(os.environ["FAKE_HERDR_STATE"], "w"))
     print(json.dumps({"result": {"tab": {"tab_id": f"w1:t{n}"}, "root_pane": {"pane_id": f"w1:p{n}"}}}))
+elif args[:2] == ["pane", "read"]:
+    print(state.get("screen", ""))
 elif args[:2] == ["agent", "start"] and state.get("start_error"):
     err(state["start_error"])
 elif args[:2] in (["agent", "start"], ["agent", "prompt"], ["tab", "close"], ["agent", "send-keys"]):
@@ -701,11 +710,12 @@ def test_stream_add_validates_and_never_overwrites(coord, capsys):
     assert coord.main(["stream", "add", "map", "--repo", "r"]) == 1  # exists, also with identical args
     assert coord.main(["stream", "add", "map", "--repo", "r", "--description", "the map project"]) == 1
     assert (d / "ledger.md").read_text() == before
-    for bad in ("Map", "1map", "has_underscore", "m" * 33):
+    for bad in ("Map", "1map", "has_underscore", "m" * 28):  # lead-<name> must fit Herdr's 32-char agent names
         assert coord.main(["stream", "add", bad, "--repo", "r"]) == 1
     assert coord.main(["stream", "add", "other", "--repo", "nope"]) == 1
     assert not (coord.HOME / "streams" / "other").exists()
-    run(coord, "stream", "add", "m" * 32, "--repo", "r")  # max length is fine
+    run(coord, "stream", "add", "m" * 27, "--repo", "r")  # max length is fine
+    assert len(coord.lead_name("m" * 27)) == 32
     with pytest.raises(SystemExit):
         coord.main(["stream", "--help"])
     assert "add" in capsys.readouterr().out
@@ -1039,19 +1049,23 @@ def test_stream_open_policy_lead_tier(leads, coord):
     assert coord.main(["stream", "open", "nope"]) == 1
 
 
-def test_stream_open_blocked_startup_adds_todo_then_kicks_once(leads, capsys):
+def test_stream_open_trust_dialog_adds_todo_then_kicks_once(leads, capsys):
     coord = leads
-    coord.set_herdr([], start_error="agent_not_ready")
+    coord.set_herdr(
+        [], start_error="agent_not_ready", new_pane_agent="blocked", screen="Do you trust the files in this folder?"
+    )
     capsys.readouterr()
     run(coord, "stream", "open", "map")  # exit 0 with a clear message
     out = capsys.readouterr().out
-    assert "not ready" in out and "todo #1" in out
+    assert "folder-trust dialog" in out and "todo #1" in out
     calls = herdr_calls(coord)
-    assert [c[:2] for c in calls] == [["tab", "create"], ["agent", "start"]]  # no kickoff typed
+    assert [c[:2] for c in calls] == [["tab", "create"], ["agent", "start"], ["pane", "read"]]  # no kickoff typed
     [todo] = coord.open_todos()
-    assert todo["stream"] == "map" and "lead-map" in todo["text"] and todo["cmd"] == "coord stream open map"
+    assert todo["stream"] == "map" and "folder-trust" in todo["text"] and "Herdr tab lead-map" in todo["text"]
+    assert todo["cmd"] == "coord stream open map"
     lead = lead_rec(coord)
-    assert lead["status"] == "start_error:agent_not_ready" and not lead.get("prompted")
+    assert lead["status"] == "start_error:agent_not_ready" and lead["detected"] and lead["trust_dialog"]
+    assert not lead.get("prompted")
     coord.set_herdr([agent(lead["pane"], "blocked", 1, session=lead["session_id"])])
     run(coord, "stream", "open", "map")  # still at the dialog: nothing typed
     assert herdr_calls(coord) == [] and "startup dialog" in capsys.readouterr().out
@@ -1062,6 +1076,45 @@ def test_stream_open_blocked_startup_adds_todo_then_kicks_once(leads, capsys):
     assert lead_rec(coord)["status"] == "prompted"
     run(coord, "stream", "open", "map")
     assert herdr_calls(coord) == []  # the kickoff is sent exactly once
+
+
+def test_stream_open_other_start_error_names_it_not_trust(leads, capsys):
+    coord = leads
+    coord.set_herdr([], start_error="timeout", new_pane_agent="unknown", screen="Loading...")
+    capsys.readouterr()
+    run(coord, "stream", "open", "map")
+    out = capsys.readouterr().out
+    assert "folder-trust" not in out and "timeout" in out and "not ready" in out
+    [todo] = coord.open_todos()
+    assert "folder-trust" not in todo["text"] and "timeout" in todo["text"] and "Herdr tab lead-map" in todo["text"]
+    assert lead_rec(coord)["detected"] and not lead_rec(coord)["trust_dialog"]
+
+
+def test_stream_open_without_agent_leaves_tab_for_inspection(leads, capsys):
+    coord = leads
+    coord.set_herdr([], start_error="agent_not_detected", screen="bash: claude: command not found")
+    capsys.readouterr()
+    run(coord, "stream", "open", "map")
+    out = capsys.readouterr().out
+    assert "no Claude agent was detected" in out and "left for you to inspect" in out and "folder-trust" not in out
+    [todo] = coord.open_todos()
+    assert "agent_not_detected" in todo["text"] and "Herdr tab lead-map" in todo["text"]
+    assert todo["cmd"] == "coord stream close map && coord stream open map"
+    lead = lead_rec(coord)
+    assert not lead["detected"] and lead["status"] == "start_error:agent_not_detected"
+    herdr_calls(coord)
+    coord.set_herdr([], panes=[lead["pane"]], start_error="agent_not_detected")  # the tab is still there
+    assert coord.main(["stream", "open", "map"]) == 1  # not silently closed and restarted
+    assert "left for you to inspect" in capsys.readouterr().err
+    assert coord.main(["stream", "open", "map", "--fresh"]) == 1
+    assert herdr_calls(coord) == [] and lead_rec(coord) == lead
+    coord.set_herdr([], panes=[lead["pane"]])
+    run(coord, "stream", "close", "map")  # the user is done inspecting
+    assert ["tab", "close", lead["tab"]] in herdr_calls(coord)
+    run(coord, "stream", "open", "map")
+    calls = herdr_calls(coord)
+    assert [c[:2] for c in calls] == [["tab", "create"], ["agent", "start"], ["agent", "prompt"]]
+    assert lead_rec(coord)["session_id"] == lead["session_id"]  # never produced a transcript: same id
 
 
 def test_stream_close_keeps_session_for_resume(leads, capsys):

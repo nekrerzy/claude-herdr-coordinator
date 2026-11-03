@@ -71,7 +71,7 @@ No text gates: every filter here (wake kinds, required headline, todo creation) 
 ## Workstreams
 A workstream is a project tracked over time. Its ledger (`$COORD_HOME/streams/<name>/ledger.md`, sections `Next`, `State`, `Decisions`, `Facts`, `Log`) is the durable record; `stream.json` holds name, description, repos, created and `lead` (see Stream leads).
 ```bash
-coord stream add <name> --repo <repo> [--repo ...] [--description "..."]   # name [a-z][a-z0-9-]{0,31}; repos registered; never overwrites (an identical re-add is an error too)
+coord stream add <name> --repo <repo> [--repo ...] [--description "..."]   # name [a-z][a-z0-9-], max 27 chars (the lead's Herdr agent name lead-<name> must fit in 32); repos registered; never overwrites (an identical re-add is an error too)
 coord stream note <name> --section next|state|decisions|facts|log --text "..." [--source "..."]
 coord stream list | coord stream show <name> [--ledger-only]
 coord task add ... --stream <name>; coord todo add --stream <name> [--task <id>]
@@ -91,7 +91,7 @@ coord inbox --wait --actionable --exclude-led                 # the coordinator'
 Lifecycle:
 - `stream open` creates a Herdr tab `lead-<name>` with cwd `$COORD_HOME/streams/<name>/` and env `COORD_STREAM`, `COORD_HOME`, `COORD_ROLE=lead` (plus `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` while the advisor is disabled). It starts `claude --name lead-<name> --plugin-dir plugins/coord-lead --plugin-dir plugins/coord-ui --settings '{"crossSessionInbound":"accept"}' --permission-mode auto --model M --effort E`, with `--resume <session>` when `stream.json` records a lead session that has a transcript (and no `--fresh`), else `--session-id <id>`. It records `lead: {session_id, pane, tab, model, effort, started, status}` in `stream.json`, then sends one kickoff prompt telling the lead to load the `coord-lead:lead-protocol` skill.
 - A live lead is left alone (`open` prints where it is). A lead whose kickoff was never sent gets it on the next `open`; a kickoff is never sent twice.
-- **Folder trust once per stream directory**: the first `open` of a stream stops at Claude Code's trust dialog for `$COORD_HOME/streams/<name>/`. `open` then adds a todo naming the tab and exits 0. Answer the dialog in that tab, then run `coord stream open <name>` again to send the kickoff.
+- **Folder trust once per stream directory**: the first `open` of a stream stops at Claude Code's trust dialog for `$COORD_HOME/streams/<name>/`. When `agent start` fails, `open` reads the pane and adds a todo naming the tab and exits 0: "folder-trust dialog" only when the screen shows it, otherwise the actual error (timeout, not ready). Answer the dialog in that tab, then run `coord stream open <name>` again to send the kickoff. If no Claude agent was detected, the tab is left for you to inspect: the next `open` refuses to close and restart it until you run `coord stream close <name>`.
 - **Plugins load per session**: `--plugin-dir` is passed again on every resume; `coord stream open` does that for you, so resume a lead with `open`, not with a bare `claude --resume`.
 - **Herdr 0.9.1 caveat**: it can misread a question dialog in a *named* Claude session as idle (fixed in 0.9.5). So coord types into a lead's pane only the kickoff (and `/exit` on `stream close`, the same stop as `coord close`); all other traffic goes through `SendMessage`.
 - `stream close` keeps `lead.session_id`; the next `open` resumes it. `stream list` shows `lead=live:lead-<name>|closed:lead-<name>|none`, `stream show` a `## Lead` section.

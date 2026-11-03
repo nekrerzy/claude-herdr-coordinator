@@ -98,6 +98,8 @@ STREAM_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 STREAM_SECTIONS = ("next", "state", "decisions", "facts", "log")  # ledger.md order
 STREAM_REPLACE = ("next", "state")  # the others append a dated bullet
 LEAD_SETTINGS = '{"crossSessionInbound":"accept"}'  # lets the coordinator SendMessage the lead
+STREAM_ADD_MAX = 27  # new names only: Herdr agent names max 32 chars, and the lead is `lead-<name>`
+TRUST_RE = re.compile(r"do you trust|trust (the files in )?this folder|yes, i trust", re.IGNORECASE)
 
 DEFAULT_POLICY: dict[str, Any] = {
     "max_active_workers": 3,
@@ -2174,6 +2176,19 @@ def kick_lead(name: str, resumed: bool) -> str:
     return status
 
 
+def failed_start_view(pane: str) -> tuple[bool, bool]:
+    """(Claude agent detected in the pane, folder-trust dialog on screen) after a failed `agent start`."""
+    try:
+        agent = live_agents().get(pane) or {}
+    except CoordError:
+        agent = {}
+    try:
+        screen = herdr("pane", "read", pane, "--source", "recent-unwrapped", "--lines", "60", raw=True)
+    except CoordError:
+        screen = ""
+    return agent.get("agent") == "claude", bool(TRUST_RE.search(screen))
+
+
 def cmd_stream_open(args: argparse.Namespace) -> None:
     """Start (or resume) a stream's lead session in a Herdr tab of its own; a live lead is left alone."""
     guard_not_worker()
@@ -2198,6 +2213,12 @@ def cmd_stream_open(args: argparse.Namespace) -> None:
             status = kick_lead(name, bool(lead.get("resumed")))
             print(f"{name}: lead live: {where}; kickoff [{status}]")
             return
+        if raw == "exited" and str(lead.get("status", "")).startswith("start_error"):
+            raise CoordError(
+                f"{name}: the last start failed ({lead['status']}) and no Claude agent runs in tab "
+                f"{lead_name(name)} (pane {lead.get('pane')}); it was left for you to inspect. When done, run "
+                f"`coord stream close {name}`, then `coord stream open {name}`."
+            )
         if raw == "exited":
             close_worker_view(lead_as_task(rec)["worker"])
         previous = lead.get("session_id")
@@ -2250,26 +2271,27 @@ def cmd_stream_open(args: argparse.Namespace) -> None:
             )
         except CoordError as exc:
             code = getattr(exc, "code", "error")
+            detected, trust = failed_start_view(pane)
             with edit_stream(name) as cur:
-                cur["lead"]["status"] = f"start_error:{code}"
-            [(n, _)] = add_todos(
-                None,
-                [
-                    (
-                        f"Answer the startup dialog (folder trust) in Herdr tab {lead_name(name)}, "
-                        f"then re-run: coord stream open {name}",
-                        f"coord stream open {name}",
-                        "here",
-                    )
-                ],
-                "stream-open",
-                name,
-            )
-            print(
-                f"{name}: lead started in tab {lead_name(name)} (pane {pane}) but is not ready ({exc}). "
-                f"It is probably at the folder-trust dialog: answer it there (todo #{n}), then run "
-                f"`coord stream open {name}` to send the kickoff."
-            )
+                cur["lead"].update(status=f"start_error:{code}", detected=detected, trust_dialog=trust)
+            tab_name = f"Herdr tab {lead_name(name)}"
+            if trust:
+                text = f"Answer the folder-trust dialog in {tab_name}, then re-run: coord stream open {name}"
+                cmd = f"coord stream open {name}"
+                msg = f"it is at the folder-trust dialog: answer it there, then run `{cmd}` to send the kickoff."
+            elif detected:
+                text = f"Lead start not ready ({exc}): inspect {tab_name}, then re-run: coord stream open {name}"
+                cmd = f"coord stream open {name}"
+                msg = f"Claude runs there but is not ready: inspect the tab, then run `{cmd}` to send the kickoff."
+            else:
+                text = (
+                    f"Lead did not start ({exc}, no Claude agent detected): inspect {tab_name}, "
+                    f"then run: coord stream close {name} && coord stream open {name}"
+                )
+                cmd = f"coord stream close {name} && coord stream open {name}"
+                msg = f"no Claude agent was detected; the tab is left for you to inspect. When done: `{cmd}`."
+            [(n, _)] = add_todos(None, [(text, cmd, "here")], "stream-open", name)
+            print(f"{name}: lead start in tab {lead_name(name)} (pane {pane}) failed ({exc}): {msg} (todo #{n})")
             return
         status = kick_lead(name, resumed)
     print(
@@ -2307,8 +2329,11 @@ def cmd_stream_answers(args: argparse.Namespace) -> None:
 
 def cmd_stream_add(args: argparse.Namespace) -> None:
     guard_not_worker()
-    if not STREAM_RE.match(args.name):
-        raise CoordError(f"invalid stream name {args.name!r}: use [a-z][a-z0-9-]{{0,31}}")
+    if not STREAM_RE.match(args.name) or len(args.name) > STREAM_ADD_MAX:
+        raise CoordError(
+            f"invalid stream name {args.name!r}: use [a-z][a-z0-9-], max {STREAM_ADD_MAX} chars "
+            f"(the lead's Herdr agent name lead-<name> must fit in 32)"
+        )
     repos = list(dict.fromkeys(args.repo))
     registered = load_registry()["repos"]
     for r in repos:
@@ -2981,7 +3006,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="action", required=True
     )
     sma = sm.add_parser("add", help="(coordinator) create a stream and its ledger; never overwrites")
-    sma.add_argument("name", help="[a-z][a-z0-9-]{0,31}")
+    sma.add_argument("name", help="[a-z][a-z0-9-], max 27 chars")
     sma.add_argument("--repo", action="append", required=True, help="registered repo (repeatable)")
     sma.add_argument("--description")
     sma.set_defaults(fn=cmd_stream_add)
