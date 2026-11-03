@@ -100,6 +100,10 @@ The `coord-lead` plugin (`plugins/coord-lead`): the `lead-protocol` skill (the l
 
 Wake-ups per consumer: the coordinator keeps `$COORD_HOME/inbox.cursor`; each stream keeps `streams/<name>/inbox.cursor` (started at the newest entry when the lead is first opened), so neither consumes the other's events. `--exclude-led` checks live leads in Herdr at most every 10 s; if Herdr cannot be asked, it counts no lead as live (the coordinator wakes). Events of a stream whose lead died while they were unread may already be past the coordinator's cursor; `coord inbox --stream <name>` still shows them. The worker cap is global: leads launch through `coord launch`, which counts every stream's workers.
 
+## Board
+
+`coord board [--stream S] [--all] [--once]` shows workers, leads and hand-offs as columns: Needs you, Working, Review, Done (24h; `--all` for older), Idle (exited and idle_no_report are marked, not success). Keys: `q`, `s` stream filter, `a` all/24h, `r` redraw. Read-only. `coord board --pane` opens it in a Herdr tab labelled `board` (not focused; reused if present).
+
 ## Model and effort
 Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.1 / high.
 ```bash
