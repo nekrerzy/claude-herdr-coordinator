@@ -80,6 +80,8 @@ WORKER_DENY = [
     "Bash(coord watch *)",
     "Bash(coord todo add *)",
     "Bash(coord todo done *)",
+    "Bash(coord stream add *)",
+    "Bash(coord stream note *)",
     "Bash(herdr *)",
 ]
 WATCHER_KINDS = ("blocked_dialog", "exited", "idle_no_report")  # from Herdr's structured agent status
@@ -90,6 +92,9 @@ HEADLINE_MAX = 160
 ITEM_MAX = 400  # one --needs-user, --link, or todo text/command
 ITEMS_MAX = 10  # --needs-user / --link entries per report
 TODO_WHERE = ("laptop", "here")
+STREAM_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+STREAM_SECTIONS = ("next", "state", "decisions", "facts", "log")  # ledger.md order
+STREAM_REPLACE = ("next", "state")  # the others append a dated bullet
 
 DEFAULT_POLICY: dict[str, Any] = {
     "max_active_workers": 3,
@@ -743,6 +748,8 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             get_task(reg, dep)
         if args.initiative and args.initiative not in reg["initiatives"]:
             raise CoordError(f"unknown initiative {args.initiative!r}")
+        if args.stream:
+            load_stream(args.stream)
         if args.id:
             check_id("task", args.id)
         if args.id and args.id in reg["tasks"]:
@@ -758,6 +765,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "seq": seq,
             "title": args.title,
             "initiative": args.initiative,
+            "stream": args.stream,
             "objective": args.objective,
             "acceptance": args.accept or [],
             "context": args.context,
@@ -1396,10 +1404,11 @@ def cmd_report(args: argparse.Namespace) -> None:
         if len(values) > ITEMS_MAX:
             raise CoordError(f"at most {ITEMS_MAX} --{name}")
         lists[name] = [check_text(f"--{name}", v, ITEM_MAX) for v in values]
+    stream = load_registry()["tasks"].get(tid, {}).get("stream")
     with locked(d / ".status.lock"):  # todos first: the watcher never sees a report whose todos are missing
         cur = read_json(d / "status.json", {}) or {}
         seq = int(cur.get("seq", 0)) + 1
-        ids = add_todos(tid, [(text, None, None) for text in lists["needs-user"]], f"report:{seq}")
+        ids = add_todos(tid, [(text, None, None) for text in lists["needs-user"]], f"report:{seq}", stream)
         rec = {
             "task": tid,
             "state": args.state,
@@ -1419,6 +1428,8 @@ def cmd_report(args: argparse.Namespace) -> None:
 
 
 def cmd_status(args: argparse.Namespace) -> None:
+    if args.stream:
+        load_stream(args.stream)
     agents = live_agents()
     if not args.no_sync and os.environ.get("COORD_ROLE") != "worker":
         with registry_edit() as reg:
@@ -1427,6 +1438,8 @@ def cmd_status(args: argparse.Namespace) -> None:
     rows = []
     for tid, task in reg["tasks"].items():
         if not args.all and task["state"] in TERMINAL_STATES:
+            continue
+        if args.stream and task.get("stream") != args.stream:
             continue
         live, _ = live_state(task, agents)
         report = read_report(tid) or {}
@@ -1442,6 +1455,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         rows.append(
             [
                 tid,
+                task.get("stream") or "-",
                 repos,
                 worker.get("agent_name", "-") + (f"@{worker['pane_id']}" if worker else ""),
                 model,
@@ -1455,7 +1469,20 @@ def cmd_status(args: argparse.Namespace) -> None:
             ]
         )
     if args.json:
-        keys = ["task", "repos", "worker", "model", "effort", "ctx", "state", "live", "report", "next", "headline"]
+        keys = [
+            "task",
+            "stream",
+            "repos",
+            "worker",
+            "model",
+            "effort",
+            "ctx",
+            "state",
+            "live",
+            "report",
+            "next",
+            "headline",
+        ]
         print(json.dumps([dict(zip(keys, r, strict=False)) for r in rows], indent=2))
         return
     coord = reg.get("coordinator") or {}
@@ -1473,7 +1500,20 @@ def cmd_status(args: argparse.Namespace) -> None:
     if not rows:
         print("no active tasks")
         return
-    header = ["TASK", "REPOS", "WORKER", "MODEL", "EFFORT", "CTX", "STATE", "LIVE", "REPORT", "NEXT", "HEADLINE"]
+    header = [
+        "TASK",
+        "STREAM",
+        "REPOS",
+        "WORKER",
+        "MODEL",
+        "EFFORT",
+        "CTX",
+        "STATE",
+        "LIVE",
+        "REPORT",
+        "NEXT",
+        "HEADLINE",
+    ]
     if all(r[-1] == "-" for r in rows):
         header, rows = header[:-1], [r[:-1] for r in rows]
     widths = [max(len(str(x)) for x in col) for col in zip(header, *rows, strict=False)]
@@ -1959,6 +1999,142 @@ def cmd_inbox(args: argparse.Namespace) -> None:
         print(f"(+{skipped} entries of other kinds marked read; `coord inbox --all` shows them)")
 
 
+# ----------------------------------------------------------------- streams
+
+
+def stream_dir(name: str) -> Path:
+    return HOME / "streams" / name
+
+
+def load_stream(name: str) -> dict:
+    rec = read_json(stream_dir(name) / "stream.json", None) if STREAM_RE.match(name or "") else None
+    if not rec:
+        known = sorted(p.parent.name for p in (HOME / "streams").glob("*/stream.json"))
+        raise CoordError(f"unknown stream {name!r}" + (f" (known: {', '.join(known)})" if known else ""))
+    return rec
+
+
+def ledger_template(rec: dict) -> str:
+    head = f"# Ledger: {rec['name']}\n\n" + (f"{rec['description']}\n\n" if rec["description"] else "")
+    return head + "".join(f"## {sec.capitalize()}\n\n" for sec in STREAM_SECTIONS)
+
+
+def parse_ledger(text: str) -> tuple[str, dict[str, str]]:
+    """Split a ledger into its preamble and the body of each known section."""
+    head: list[str] = []
+    bodies: dict[str, list[str]] = {}
+    cur: list[str] = head
+    for line in text.splitlines():
+        sec = line[3:].strip().lower() if line.startswith("## ") else None
+        if sec in STREAM_SECTIONS:
+            cur = bodies.setdefault(sec, [])
+        else:
+            cur.append(line)
+    return "\n".join(head).rstrip() + "\n\n", {k: "\n".join(v).strip("\n") for k, v in bodies.items()}
+
+
+def render_ledger(head: str, bodies: dict[str, str]) -> str:
+    out = [head]
+    for sec in STREAM_SECTIONS:
+        body = bodies.get(sec, "")
+        out.append(f"## {sec.capitalize()}\n\n" + (f"{body}\n\n" if body else ""))
+    return "".join(out)
+
+
+def stream_tasks(reg: dict, name: str, *, active_only: bool = False) -> list[dict]:
+    return [
+        t
+        for t in reg["tasks"].values()
+        if t.get("stream") == name and not (active_only and t["state"] in TERMINAL_STATES)
+    ]
+
+
+def cmd_stream_add(args: argparse.Namespace) -> None:
+    guard_not_worker()
+    if not STREAM_RE.match(args.name):
+        raise CoordError(f"invalid stream name {args.name!r}: use [a-z][a-z0-9-]{{0,31}}")
+    repos = list(dict.fromkeys(args.repo))
+    registered = load_registry()["repos"]
+    for r in repos:
+        if r not in registered:
+            raise CoordError(f"unknown repo {r!r} (registered: {sorted(registered) or 'none'})")
+    d = stream_dir(args.name)
+    with locked(HOME / "streams" / ".add.lock"):
+        if (d / "stream.json").exists():
+            raise CoordError(f"stream {args.name!r} already exists (never overwritten)")
+        rec = {
+            "name": args.name,
+            "description": (args.description or "").strip(),
+            "repos": repos,
+            "created": now_iso(),
+            "lead": None,
+        }
+        atomic_write(d / "ledger.md", ledger_template(rec))
+        atomic_write(d / "stream.json", json.dumps(rec, indent=2) + "\n")  # last: its presence means "exists"
+    print(f"stream {args.name}: repos={','.join(repos)} ledger={d / 'ledger.md'}")
+
+
+def cmd_stream_note(args: argparse.Namespace) -> None:
+    guard_not_worker()
+    load_stream(args.name)
+    sec = args.section
+    text = check_text("--text", args.text, 4000, one_line=sec not in STREAM_REPLACE)
+    source = check_text("--source", args.source, ITEM_MAX) if args.source is not None else None
+    if sec == "facts" and not source:
+        raise CoordError("facts need --source (where the fact came from: a command, a commit, a link, a paste)")
+    if sec in STREAM_REPLACE and any(ln.startswith("## ") for ln in text.splitlines()):
+        raise CoordError("a section body may not contain '## ' headings")
+    path = stream_dir(args.name) / "ledger.md"
+    with locked(stream_dir(args.name) / "ledger.lock"):
+        head, bodies = parse_ledger(path.read_text())
+        if sec in STREAM_REPLACE:
+            bodies[sec] = text
+        else:
+            bullet = f"- {datetime.now().date().isoformat()} {text}" + (f" (source: {source})" if source else "")
+            bodies[sec] = (bodies.get(sec, "") + "\n" + bullet).strip("\n")
+        atomic_write(path, render_ledger(head, bodies))
+    print(f"{args.name}: {sec} {'replaced' if sec in STREAM_REPLACE else 'appended'}")
+
+
+def cmd_stream_list(args: argparse.Namespace) -> None:
+    reg = load_registry()
+    todos = open_todos()
+    for path in sorted((HOME / "streams").glob("*/stream.json")):
+        rec = read_json(path, {})
+        name = rec["name"]
+        ledger = path.parent / "ledger.md"
+        _, bodies = parse_ledger(ledger.read_text()) if ledger.exists() else ("", {})
+        nxt = next((ln.strip() for ln in bodies.get("next", "").splitlines() if ln.strip()), "-")
+        updated = datetime.fromtimestamp(ledger.stat().st_mtime).date().isoformat() if ledger.exists() else "-"
+        n_todos = sum(1 for t in todos if t.get("stream") == name)
+        n_tasks = len(stream_tasks(reg, name, active_only=True))
+        print(
+            f"{name}  repos={','.join(rec['repos'])}  updated={updated}  todos={n_todos}  tasks={n_tasks}  next: {nxt}"
+        )
+
+
+def cmd_stream_show(args: argparse.Namespace) -> None:
+    load_stream(args.name)
+    print((stream_dir(args.name) / "ledger.md").read_text().rstrip())
+    if args.ledger_only:
+        return
+    reg = load_registry()
+    print("\n## Tasks\n")
+    tasks = stream_tasks(reg, args.name)
+    for t in tasks:
+        headline = (read_report(t["id"]) or {}).get("headline") or t["title"]
+        print(f"{t['id']}  {t['state']}  {headline}")
+    if not tasks:
+        print("none")
+    print("\n## Open todos\n")
+    todos = [t for t in open_todos() if t.get("stream") == args.name]
+    for t in todos:
+        where = f" ({t['where']})" if t.get("where") else ""
+        print(f"#{t['id']} [{t['task'] or '-'}] {t['text']}{where}")
+    if not todos:
+        print("none")
+
+
 # -------------------------------------------------------------------- todo
 
 
@@ -1967,7 +2143,7 @@ def load_todos() -> list[dict]:
     items: dict[int, dict] = {}
     for ev in read_jsonl(HOME / "todo.jsonl"):
         if ev.get("op") == "add" and isinstance(ev.get("id"), int):
-            items[ev["id"]] = {k: ev.get(k) for k in ("id", "ts", "task", "text", "cmd", "where", "source")}
+            items[ev["id"]] = {k: ev.get(k) for k in ("id", "ts", "task", "stream", "text", "cmd", "where", "source")}
             items[ev["id"]]["done"] = None
         elif ev.get("op") == "done" and ev.get("id") in items:
             items[ev["id"]]["done"] = ev.get("ts")
@@ -1989,36 +2165,53 @@ def check_text(name: str, value: str | None, limit: int, *, one_line: bool = Tru
     return value
 
 
-def add_todos(task_id: str, specs: list[tuple[str, str | None, str | None]], source: str) -> list[tuple[int, bool]]:
-    """Append (text, cmd, where) items; an open item with the same (task, text) is reused, not repeated."""
+def add_todos(
+    task_id: str | None,
+    specs: list[tuple[str, str | None, str | None]],
+    source: str,
+    stream: str | None = None,
+) -> list[tuple[int, bool]]:
+    """Append (text, cmd, where) items; an open item with the same (task, stream, text) is reused, not repeated."""
     out = []
     with locked(HOME / "todo.lock"):
         items = load_todos()
-        open_ids = {(t["task"], t["text"]): t["id"] for t in items if not t["done"]}
+        open_ids = {(t["task"], t.get("stream"), t["text"]): t["id"] for t in items if not t["done"]}
         last = max((t["id"] for t in items), default=0)
         for text, cmd, where in specs:
-            if (task_id, text) in open_ids:
-                out.append((open_ids[(task_id, text)], False))
+            if (task_id, stream, text) in open_ids:
+                out.append((open_ids[(task_id, stream, text)], False))
                 continue
             last += 1
-            ev = {"op": "add", "id": last, "ts": now_iso(), "task": task_id, "text": text, "cmd": cmd, "where": where}
+            ev = {"op": "add", "id": last, "ts": now_iso(), "task": task_id, "stream": stream}
+            ev |= {"text": text, "cmd": cmd, "where": where}
             append_line(HOME / "todo.jsonl", {**ev, "source": source})
-            open_ids[(task_id, text)] = last
+            open_ids[(task_id, stream, text)] = last
             out.append((last, True))
     return out
 
 
 def cmd_todo_add(args: argparse.Namespace) -> None:
     guard_not_worker()
-    tid = get_task(load_registry(), args.task)["id"]
+    if not args.task and not args.stream:
+        raise CoordError("pass --task or --stream")
+    stream = load_stream(args.stream)["name"] if args.stream else None
+    tid = None
+    if args.task:
+        task = get_task(load_registry(), args.task)
+        tid = task["id"]
+        stream = stream or task.get("stream")  # inherit the task's stream
     text = check_text("--text", args.text, ITEM_MAX)
     cmd = check_text("--cmd", args.cmd, ITEM_MAX, one_line=False) if args.cmd is not None else None
-    [(n, added)] = add_todos(tid, [(text, cmd, args.where)], "coordinator")
+    [(n, added)] = add_todos(tid, [(text, cmd, args.where)], "coordinator", stream)
     print(f"todo #{n} {'added' if added else 'already open'}")
 
 
 def cmd_todo_list(args: argparse.Namespace) -> None:
+    if args.stream:
+        load_stream(args.stream)
     items = load_todos() if args.all else open_todos()
+    if args.stream:
+        items = [t for t in items if t.get("stream") == args.stream]
     if args.json:
         print(json.dumps(items, indent=2))
         return
@@ -2028,7 +2221,8 @@ def cmd_todo_list(args: argparse.Namespace) -> None:
     for t in items:
         where = f" ({t['where']})" if t.get("where") else ""
         done = f" [done {t['done']}]" if t["done"] else ""
-        print(f"#{t['id']} [{t['task']}] {t['text']}{where}{done}")
+        stream = f"[{t['stream']}] " if t.get("stream") else ""
+        print(f"#{t['id']} {stream}[{t['task'] or '-'}] {t['text']}{where}{done}")
         for line in (t.get("cmd") or "").splitlines():
             print(f"    {line}")
 
@@ -2339,6 +2533,7 @@ def build_parser() -> argparse.ArgumentParser:
     ta.add_argument("--id", help="explicit stable id (idempotent re-add)")
     ta.add_argument("--repo", action="append", required=True, help="NAME[:edit|read]")
     ta.add_argument("--initiative")
+    ta.add_argument("--stream", help="workstream this task belongs to (see `coord stream`)")
     ta.add_argument("--tier", default="routine")
     ta.add_argument("--model")
     ta.add_argument("--effort")
@@ -2434,6 +2629,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--all", action="store_true")
     st.add_argument("--json", action="store_true")
     st.add_argument("--no-sync", action="store_true")
+    st.add_argument("--stream", help="only this workstream's tasks")
     st.set_defaults(fn=cmd_status)
 
     sh = sub.add_parser("show")
@@ -2477,9 +2673,30 @@ def build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--limit", type=int, default=30)
     ib.set_defaults(fn=cmd_inbox)
 
+    sm = sub.add_parser("stream", help="workstreams: one ledger per project").add_subparsers(
+        dest="action", required=True
+    )
+    sma = sm.add_parser("add", help="(coordinator) create a stream and its ledger; never overwrites")
+    sma.add_argument("name", help="[a-z][a-z0-9-]{0,31}")
+    sma.add_argument("--repo", action="append", required=True, help="registered repo (repeatable)")
+    sma.add_argument("--description")
+    sma.set_defaults(fn=cmd_stream_add)
+    smn = sm.add_parser("note", help="(coordinator) update a ledger section")
+    smn.add_argument("name")
+    smn.add_argument("--section", required=True, choices=STREAM_SECTIONS, help="next/state replace; the rest append")
+    smn.add_argument("--text", required=True)
+    smn.add_argument("--source", help="where it came from (required for facts)")
+    smn.set_defaults(fn=cmd_stream_note)
+    sm.add_parser("list", help="one line per stream").set_defaults(fn=cmd_stream_list)
+    sms = sm.add_parser("show", help="the ledger, then the stream's tasks and open todos")
+    sms.add_argument("name")
+    sms.add_argument("--ledger-only", action="store_true")
+    sms.set_defaults(fn=cmd_stream_show)
+
     td = sub.add_parser("todo", help="the user's 'needs you' list").add_subparsers(dest="action", required=True)
     tda = td.add_parser("add", help="(coordinator) add one action for the user")
-    tda.add_argument("--task", required=True)
+    tda.add_argument("--task", help="task id (its stream is inherited unless --stream is given)")
+    tda.add_argument("--stream", help="workstream (allowed without --task)")
     tda.add_argument("--text", required=True)
     tda.add_argument("--cmd", help="copy-paste command for the user")
     tda.add_argument("--where", choices=TODO_WHERE, help="where the user runs it")
@@ -2487,6 +2704,7 @@ def build_parser() -> argparse.ArgumentParser:
     tdl = td.add_parser("list", help="open todos, numbered")
     tdl.add_argument("--all", action="store_true", help="include done items")
     tdl.add_argument("--json", action="store_true")
+    tdl.add_argument("--stream", help="only this workstream's items")
     tdl.set_defaults(fn=cmd_todo_list)
     tdd = td.add_parser("done", help="(coordinator) mark a todo done")
     tdd.add_argument("n", type=int)

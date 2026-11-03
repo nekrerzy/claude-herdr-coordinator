@@ -669,3 +669,187 @@ def test_context_usage_from_latest_request(coord, monkeypatch):
     assert coord.context_window("claude-haiku-5-5") == 200_000
     monkeypatch.setenv("COORD_CONTEXT_WINDOW", "500000")
     assert coord.context_window("claude-opus-5-5") == 500_000
+
+
+# ---------------------------------------------------------------- workstreams
+
+
+def make_stream(coord, name="map", repo="r"):
+    if repo not in coord.load_registry()["repos"]:
+        run(coord, "repo", "add", repo, str(make_repo(coord.tmp / f"repo-{repo}")))
+    run(coord, "stream", "add", name, "--repo", repo, "--description", "the map project")
+
+
+def test_stream_add_validates_and_never_overwrites(coord, capsys):
+    make_stream(coord)
+    d = coord.HOME / "streams" / "map"
+    rec = json.loads((d / "stream.json").read_text())
+    assert (rec["name"], rec["repos"], rec["description"], rec["lead"]) == ("map", ["r"], "the map project", None)
+    headings = [ln for ln in (d / "ledger.md").read_text().splitlines() if ln.startswith("## ")]
+    assert headings == ["## Next", "## State", "## Decisions", "## Facts", "## Log"]
+    before = (d / "ledger.md").read_text()
+    assert coord.main(["stream", "add", "map", "--repo", "r"]) == 1  # exists, also with identical args
+    assert coord.main(["stream", "add", "map", "--repo", "r", "--description", "the map project"]) == 1
+    assert (d / "ledger.md").read_text() == before
+    for bad in ("Map", "1map", "has_underscore", "m" * 33):
+        assert coord.main(["stream", "add", bad, "--repo", "r"]) == 1
+    assert coord.main(["stream", "add", "other", "--repo", "nope"]) == 1
+    assert not (coord.HOME / "streams" / "other").exists()
+    run(coord, "stream", "add", "m" * 32, "--repo", "r")  # max length is fine
+    with pytest.raises(SystemExit):
+        coord.main(["stream", "--help"])
+    assert "add" in capsys.readouterr().out
+
+
+def test_stream_note_replace_append_and_facts_need_source(coord):
+    make_stream(coord)
+    ledger = coord.HOME / "streams" / "map" / "ledger.md"
+    run(coord, "stream", "note", "map", "--section", "next", "--text", "ship phase 1")
+    run(coord, "stream", "note", "map", "--section", "next", "--text", "ship phase 2")
+    run(coord, "stream", "note", "map", "--section", "state", "--text", "line one\nline two")
+    run(coord, "stream", "note", "map", "--section", "decisions", "--text", "use A", "--source", "user")
+    run(coord, "stream", "note", "map", "--section", "decisions", "--text", "no B")
+    run(coord, "stream", "note", "map", "--section", "log", "--text", "kicked off")
+    today = coord.datetime.now().date().isoformat()
+    head, bodies = coord.parse_ledger(ledger.read_text())
+    assert bodies["next"] == "ship phase 2"  # replaced, not appended
+    assert bodies["state"] == "line one\nline two"
+    assert bodies["decisions"] == f"- {today} use A (source: user)\n- {today} no B"
+    assert bodies["log"] == f"- {today} kicked off"
+    assert "the map project" in head
+    text = ledger.read_text()
+    assert [ln for ln in text.splitlines() if ln.startswith("## ")] == [
+        "## Next",
+        "## State",
+        "## Decisions",
+        "## Facts",
+        "## Log",
+    ]
+    before = text
+    assert coord.main(["stream", "note", "map", "--section", "facts", "--text", "x is 3"]) == 1
+    assert coord.main(["stream", "note", "map", "--section", "facts", "--text", "x is 3", "--source", " "]) == 1
+    assert ledger.read_text() == before
+    run(coord, "stream", "note", "map", "--section", "facts", "--text", "x is 3", "--source", "git log abc")
+    assert f"- {today} x is 3 (source: git log abc)" in ledger.read_text()
+    assert coord.main(["stream", "note", "nope", "--section", "log", "--text", "x"]) == 1
+    assert (
+        coord.main(["stream", "note", "map", "--section", "log", "--text", "a\nb"]) == 1
+    )  # appended bullets: one line
+    assert coord.main(["stream", "note", "map", "--section", "state", "--text", "## Facts"]) == 1
+    with pytest.raises(SystemExit):
+        coord.main(["stream", "note", "map", "--section", "bogus", "--text", "x"])
+
+
+def test_stream_list_and_show(coord, capsys):
+    make_stream(coord)
+    run(coord, "stream", "add", "quiet", "--repo", "r")
+    run(coord, "stream", "note", "map", "--section", "next", "--text", "ship it\nthen rest")
+    run(coord, "task", "add", "--title", "build", "--repo", "r", "--stream", "map", "--id", "t-build")
+    run(coord, "task", "add", "--title", "old", "--repo", "r", "--stream", "map", "--id", "t-old")
+    run(coord, "task", "add", "--title", "free", "--repo", "r", "--id", "t-free")
+    run(coord, "set", "t-old", "--state", "cancelled")
+    run(coord, "todo", "add", "--stream", "map", "--text", "approve")
+    run(coord, "todo", "add", "--task", "t-free", "--text", "unrelated")
+    capsys.readouterr()
+    run(coord, "stream", "list")
+    lines = capsys.readouterr().out.splitlines()
+    today = coord.datetime.now().date().isoformat()
+    assert lines[0] == f"map  repos=r  updated={today}  todos=1  tasks=1  next: ship it"
+    assert lines[1].startswith("quiet  repos=r") and lines[1].endswith("todos=0  tasks=0  next: -")
+    run(coord, "stream", "show", "map")
+    out = capsys.readouterr().out
+    assert "## Next" in out and "ship it" in out
+    assert "t-build  planned  build" in out and "t-old  cancelled  old" in out and "t-free" not in out
+    assert "#1 [-] approve" in out and "unrelated" not in out
+    run(coord, "stream", "show", "map", "--ledger-only")
+    out = capsys.readouterr().out
+    assert "## Next" in out and "t-build" not in out and "approve" not in out
+    assert coord.main(["stream", "show", "nope"]) == 1
+
+
+def test_todo_inherits_task_stream_and_stream_without_task(coord, capsys):
+    make_stream(coord)
+    make_stream(coord, "bap")
+    run(coord, "task", "add", "--title", "build", "--repo", "r", "--stream", "map", "--id", "t-build")
+    run(coord, "todo", "add", "--task", "t-build", "--text", "inherits")
+    run(coord, "todo", "add", "--task", "t-build", "--stream", "bap", "--text", "overrides")
+    run(coord, "todo", "add", "--stream", "bap", "--text", "no task", "--cmd", "echo hi")
+    run(coord, "todo", "add", "--stream", "bap", "--text", "no task")  # deduplicated
+    assert [(t["id"], t["task"], t["stream"]) for t in coord.load_todos()] == [
+        (1, "t-build", "map"),
+        (2, "t-build", "bap"),
+        (3, None, "bap"),
+    ]
+    assert coord.main(["todo", "add", "--text", "neither"]) == 1
+    assert coord.main(["todo", "add", "--stream", "nope", "--text", "x"]) == 1
+    assert coord.main(["todo", "add", "--task", "t-build", "--stream", "nope", "--text", "x"]) == 1
+    capsys.readouterr()
+    run(coord, "todo", "list")
+    assert capsys.readouterr().out == (
+        "#1 [map] [t-build] inherits\n#2 [bap] [t-build] overrides\n#3 [bap] [-] no task\n    echo hi\n"
+    )
+    run(coord, "todo", "list", "--stream", "bap")
+    assert capsys.readouterr().out.count("#") == 2
+    assert coord.main(["todo", "list", "--stream", "nope"]) == 1
+
+
+def test_worker_report_todo_inherits_stream(coord, monkeypatch):
+    add_running_task(coord)
+    make_stream(coord)
+    tid = next(iter(coord.load_registry()["tasks"]))
+    with coord.registry_edit() as reg:
+        reg["tasks"][tid]["stream"] = "map"
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    run(coord, "report", "--state", "ready_for_review", "--headline", "done", "--needs-user", "push it")
+    assert [(t["task"], t["stream"]) for t in coord.load_todos()] == [(tid, "map")]
+
+
+def test_status_stream_column_and_filter(coord, capsys):
+    make_stream(coord)
+    run(coord, "task", "add", "--title", "in", "--repo", "r", "--stream", "map", "--id", "t-in")
+    run(coord, "task", "add", "--title", "out", "--repo", "r", "--id", "t-out")
+    assert coord.main(["task", "add", "--title", "bad", "--repo", "r", "--stream", "nope"]) == 1
+    assert "t-bad" not in json.dumps(coord.load_registry()["tasks"])
+    capsys.readouterr()
+    run(coord, "status", "--no-sync")
+    out = capsys.readouterr().out
+    assert "STREAM" in out and "t-in" in out and "t-out" in out
+    run(coord, "status", "--no-sync", "--stream", "map", "--json")
+    rows = json.loads(capsys.readouterr().out)
+    assert [(r["task"], r["stream"]) for r in rows] == [("t-in", "map")]
+    run(coord, "status", "--no-sync", "--json")
+    assert {r["task"]: r["stream"] for r in json.loads(capsys.readouterr().out)} == {"t-in": "map", "t-out": "-"}
+    assert coord.main(["status", "--no-sync", "--stream", "nope"]) == 1
+
+
+def test_records_without_stream_still_work(coord, capsys):
+    tid = add_running_task(coord)
+    with coord.registry_edit() as reg:
+        reg["tasks"][tid].pop("stream", None)  # a record from before streams
+    coord.append_line(
+        coord.HOME / "todo.jsonl",
+        {
+            "op": "add",
+            "id": 1,
+            "ts": "x",
+            "task": tid,
+            "text": "legacy",
+            "cmd": None,
+            "where": None,
+            "source": "coordinator",
+        },
+    )
+    capsys.readouterr()
+    run(coord, "todo", "list")
+    assert capsys.readouterr().out == f"#1 [{tid}] legacy\n"
+    run(coord, "status", "--no-sync")
+    assert tid in capsys.readouterr().out
+    run(coord, "todo", "add", "--task", tid, "--text", "new")
+    assert coord.load_todos()[1]["stream"] is None
+
+
+def test_workers_cannot_manage_streams(coord, monkeypatch):
+    make_stream(coord)
+    monkeypatch.setenv("COORD_ROLE", "worker")
+    assert coord.main(["stream", "add", "x", "--repo", "r"]) == 1
+    assert coord.main(["stream", "note", "map", "--section", "log", "--text", "x"]) == 1
