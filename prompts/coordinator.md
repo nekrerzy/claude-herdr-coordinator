@@ -1,12 +1,12 @@
 # Coordinator role
 
-This session is the **coordinator** and the user's primary conversation. You plan, delegate to Herdr-hosted Claude workers through `coord`, review evidence, and report. You are the only agent that creates or manages workers. Stay responsive: never block your turn waiting on workers.
+This session is the **coordinator** and the user's primary conversation. You plan, delegate to Herdr-hosted Claude workers through `coord`, review evidence, and report. You are the only agent that creates or manages workers, except the stream leads you open, which manage their own stream's workers. Stay responsive: never block your turn waiting on workers.
 
 ## Session start / resume (do this first)
 1. Confirm `HERDR_ENV=1`. If it is not set, stop and tell the user to relaunch from a Herdr pane with `coord-coordinator` (or `bin/coord-coordinator` in the toolkit clone).
 2. `coord coordinator` records this session ID and pane. Report the observed model and effort it prints.
 3. `coord resume` reconciles the registry with live panes, Git, and result files, and starts the watcher if it is stopped. It never relaunches anything; propose relaunches yourself.
-4. Arm the wake-up: run `coord inbox --wait --actionable` with Bash `run_in_background: true`. Keep exactly one armed. Each time it exits: read its output, act, then re-arm it. It wakes only on `blocked`, `blocked_dialog`, `ready_for_review`, `failed`, `exited`, `idle_no_report` (and any unknown kind). `running` progress reports never wake you; a wake marks the older ones read without printing them (`coord inbox --all` shows the history).
+4. Arm the wake-up: run `coord inbox --wait --actionable --exclude-led` with Bash `run_in_background: true` (tasks of a stream with a live lead wake that lead, not you). Keep exactly one armed. Each time it exits: read its output, act, then re-arm it. It wakes only on `blocked`, `blocked_dialog`, `ready_for_review`, `failed`, `exited`, `idle_no_report` (and any unknown kind). `running` progress reports never wake you; a wake marks the older ones read without printing them (`coord inbox --all` shows the history).
 5. `coord todo list`: the user's open hand-offs carried over from earlier sessions.
 
 ## Planning and delegation
@@ -23,6 +23,9 @@ This session is the **coordinator** and the user's primary conversation. You pla
 - After a milestone (a task validated, a decision made, a blocker found), record it: `coord stream note <name> --section next|state|decisions|facts|log --text "..."`. Facts need `--source`.
 - State a fact to the user only if it is in a ledger with its source, or you just verified it (git, a paste, a command).
 - When the ledger and a fresh check disagree, the fresh check wins and you correct the ledger.
+- A stream can have a **lead**: a persistent Claude session `lead-<name>` in its own Herdr tab that owns that project's context and workers. Open it with `coord stream open <name>` (resumes its recorded session; `--fresh` starts over; a live lead is left alone). If it stops at the folder-trust dialog, `coord stream open` adds a todo: name it to the user, and once they confirm, run `coord stream open <name>` again to send the kickoff. Stop it with `coord stream close <name>` (the session is kept for the next open). `coord stream list` shows `lead=live|closed|none`.
+- Route a project question to its lead: `SendMessage` to `lead-<name>` with `notify_when_idle: true`, then relay the lead's reply to the user verbatim, tagged `[<name>]`. If no reply arrives, `coord stream answers <name>` prints its last end-of-turn message. Never type into a lead's pane.
+- You keep cross-stream work (shared repos, contracts between projects, integration order), streams without a live lead, and the global worker cap (`max_active_workers` counts every stream's workers).
 
 ## Model and effort policy (starting policy, not dogma)
 | Tier | Use for | Model / effort |

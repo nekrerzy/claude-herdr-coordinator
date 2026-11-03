@@ -69,7 +69,7 @@ Each `--needs-user` of a worker report becomes a todo at report time (source `re
 No text gates: every filter here (wake kinds, required headline, todo creation) works on enumerated, typed fields that `bin/coord` validates, never on words in free text or Markdown headings. The coordinator's review of the actual work runs in a sub-agent that reads `result.md`, the diff and re-runs the validation commands, and returns a verdict, at most 5 lines, and the commands with their exit codes (see `prompts/coordinator.md`).
 
 ## Workstreams
-A workstream is a project tracked over time. Its ledger (`$COORD_HOME/streams/<name>/ledger.md`, sections `Next`, `State`, `Decisions`, `Facts`, `Log`) is the durable record; `stream.json` holds name, description, repos, created and `lead` (unused until phase 2).
+A workstream is a project tracked over time. Its ledger (`$COORD_HOME/streams/<name>/ledger.md`, sections `Next`, `State`, `Decisions`, `Facts`, `Log`) is the durable record; `stream.json` holds name, description, repos, created and `lead` (see Stream leads).
 ```bash
 coord stream add <name> --repo <repo> [--repo ...] [--description "..."]   # name [a-z][a-z0-9-]{0,31}; repos registered; never overwrites (an identical re-add is an error too)
 coord stream note <name> --section next|state|decisions|facts|log --text "..." [--source "..."]
@@ -78,6 +78,27 @@ coord task add ... --stream <name>; coord todo add --stream <name> [--task <id>]
 coord status --stream <name>; coord todo list --stream <name>   # todo list prefixes [stream]
 ```
 `next` and `state` replace their section; `decisions`, `facts` and `log` append `- YYYY-MM-DD <text> (source: <source>)`. `facts` refuse a missing `--source`. Writes take a per-stream lock and are atomic. `stream add` and `stream note` are coordinator-only. A todo with no `--stream` inherits its task's stream (including `--needs-user` items from worker reports).
+
+### Stream leads
+A lead is a persistent Claude session that owns one stream's context and workers. The user still talks only to the coordinator, which routes project questions to the lead with Claude Code's `SendMessage` (`notify_when_idle: true`) and relays the reply verbatim, tagged `[<name>]`.
+```bash
+coord stream open <name> [--model M] [--effort E] [--fresh]   # default: policy tier "lead" (Opus 5.5 / medium)
+coord stream close <name> [--force]                           # stops it and closes its tab; the session id is kept
+coord stream answers <name> [--last N]                        # the lead's last N end-of-turn messages, verbatim
+coord inbox --wait --actionable --stream <name>               # the lead's wake-up (its own cursor)
+coord inbox --wait --actionable --exclude-led                 # the coordinator's wake-up: skips streams with a live lead
+```
+Lifecycle:
+- `stream open` creates a Herdr tab `lead-<name>` with cwd `$COORD_HOME/streams/<name>/` and env `COORD_STREAM`, `COORD_HOME`, `COORD_ROLE=lead` (plus `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` while the advisor is disabled). It starts `claude --name lead-<name> --plugin-dir plugins/coord-lead --plugin-dir plugins/coord-ui --settings '{"crossSessionInbound":"accept"}' --permission-mode auto --model M --effort E`, with `--resume <session>` when `stream.json` records a lead session that has a transcript (and no `--fresh`), else `--session-id <id>`. It records `lead: {session_id, pane, tab, model, effort, started, status}` in `stream.json`, then sends one kickoff prompt telling the lead to load the `coord-lead:lead-protocol` skill.
+- A live lead is left alone (`open` prints where it is). A lead whose kickoff was never sent gets it on the next `open`; a kickoff is never sent twice.
+- **Folder trust once per stream directory**: the first `open` of a stream stops at Claude Code's trust dialog for `$COORD_HOME/streams/<name>/`. `open` then adds a todo naming the tab and exits 0. Answer the dialog in that tab, then run `coord stream open <name>` again to send the kickoff.
+- **Plugins load per session**: `--plugin-dir` is passed again on every resume; `coord stream open` does that for you, so resume a lead with `open`, not with a bare `claude --resume`.
+- **Herdr 0.9.1 caveat**: it can misread a question dialog in a *named* Claude session as idle (fixed in 0.9.5). So coord types into a lead's pane only the kickoff (and `/exit` on `stream close`, the same stop as `coord close`); all other traffic goes through `SendMessage`.
+- `stream close` keeps `lead.session_id`; the next `open` resumes it. `stream list` shows `lead=live:lead-<name>|closed:lead-<name>|none`, `stream show` a `## Lead` section.
+
+The `coord-lead` plugin (`plugins/coord-lead`): the `lead-protocol` skill (the lead's role: read `$COORD_HOME/lead-rules.md`, stopping if it is missing, then the ledger and its own tasks; tag every task and todo with `--stream`; keep one `coord inbox --wait --actionable --stream $COORD_STREAM` armed; review its own workers in a sub-agent; record milestones with `coord stream note`; answer the coordinator with `SendMessage`; escalate cross-stream issues) and a `Stop` hook that appends `{ts, session_id, text}` (the turn's `last_assistant_message`, capped at 200 KB with `truncated: true`) to `$COORD_HOME/streams/<name>/answers.jsonl` under a lock. The hook does nothing without a valid `COORD_STREAM` naming an existing stream and always exits 0. `$COORD_HOME/lead-rules.md` is yours to write: personal standing rules every lead reads at start.
+
+Wake-ups per consumer: the coordinator keeps `$COORD_HOME/inbox.cursor`; each stream keeps `streams/<name>/inbox.cursor` (started at the newest entry when the lead is first opened), so neither consumes the other's events. `--exclude-led` checks live leads in Herdr at most every 10 s; if Herdr cannot be asked, it counts no lead as live (the coordinator wakes). Events of a stream whose lead died while they were unread may already be past the coordinator's cursor; `coord inbox --stream <name>` still shows them. The worker cap is global: leads launch through `coord launch`, which counts every stream's workers.
 
 ## Model and effort
 Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.1 / high.
@@ -136,7 +157,7 @@ The watcher subscribes to Herdr events and re-reads state every 10 s as a fallba
 Claude Code asks once per **repository** (worktrees inherit the main repo's trust). A worker of a not-yet-trusted repo stops at the dialog: `coord launch` reports it, the watcher notifies, and **you** accept it in the worker pane, then run `coord kick <task>`. coord never answers that dialog.
 
 ## Files
-`$COORD_HOME/registry.json` (coordinator-owned), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}`, `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
+`$COORD_HOME/registry.json` (coordinator-owned), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}`, `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md,answers.jsonl,inbox.cursor}`, `lead-rules.md` (yours). Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
 
 ## Demo
 `scripts/demo-setup.sh` creates disposable repos in `$COORD_DEMO_DIR` (default `~/coord-demo`) and `COORD_HOME=~/.local/share/coord-demo`. Remove the demo when done (after `coord watch stop` with that COORD_HOME): close the `coord-demo` Herdr tab, then delete the demo dir and `~/.local/share/coord-demo`.

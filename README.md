@@ -114,6 +114,16 @@ coord status --stream map             # also: coord todo list --stream map
 
 Facts need a source: `--source` is required for `facts`, so every fact says where it came from. A todo without `--stream` inherits its task's stream; unknown stream names are errors; tasks and todos without a stream keep working.
 
+A stream can have a **lead**: a persistent Claude session (`lead-<name>`, in a Herdr tab of its own) that owns the project's context and workers. You keep talking to the coordinator; it routes project questions to the lead with `SendMessage` and relays the answer verbatim.
+
+```bash
+coord stream open map            # start or resume the lead (Opus 5.5 / medium by default; --model, --effort, --fresh)
+coord stream answers map         # the lead's last end-of-turn message, verbatim
+coord stream close map           # stop it; the session is kept for the next open
+```
+
+Before the first lead, write `$COORD_HOME/lead-rules.md`: your standing rules, which every lead reads at start (a lead stops if the file is missing). The first `open` of each stream stops at the folder-trust dialog for `$COORD_HOME/streams/<name>/`: answer it in the `lead-<name>` tab, then run `coord stream open <name>` again. Leads load `plugins/coord-lead` (the `lead-protocol` skill and a `Stop` hook writing `answers.jsonl`); `coord stream open` passes the plugin again on every resume. With Herdr 0.9.1, coord types into a lead's pane only the kickoff, because that version can misread a dialog in a named session as idle. See `docs/OPERATING.md` (Stream leads).
+
 ## Claude Code settings it relies on
 
 Required:
