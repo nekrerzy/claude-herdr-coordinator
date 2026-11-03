@@ -853,3 +853,41 @@ def test_workers_cannot_manage_streams(coord, monkeypatch):
     monkeypatch.setenv("COORD_ROLE", "worker")
     assert coord.main(["stream", "add", "x", "--repo", "r"]) == 1
     assert coord.main(["stream", "note", "map", "--section", "log", "--text", "x"]) == 1
+
+
+def test_stream_description_must_be_one_line(coord):
+    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo-r")))
+    assert coord.main(["stream", "add", "map", "--repo", "r", "--description", "x\n## Next\n- injected"]) == 1
+    assert not (coord.HOME / "streams" / "map").exists()
+
+
+def test_stream_list_skips_broken_records_and_says_when_empty(coord, capsys):
+    capsys.readouterr()
+    run(coord, "stream", "list")
+    assert capsys.readouterr().out == "no streams\n"
+    for name, body in (("empty", ""), ("noname", "{}"), ("junk", "[1]")):
+        (coord.HOME / "streams" / name).mkdir(parents=True)
+        (coord.HOME / "streams" / name / "stream.json").write_text(body)
+    run(coord, "stream", "list")
+    cap = capsys.readouterr()
+    assert cap.out == "no streams\n" and cap.err.count("skipping unreadable") == 3
+    make_stream(coord)
+    capsys.readouterr()
+    run(coord, "stream", "list")
+    assert capsys.readouterr().out.startswith("map  repos=r")
+    assert coord.main(["stream", "show", "empty"]) == 1  # a broken record is an unknown stream, not a crash
+
+
+def test_todo_dedup_merges_missing_stream_with_task_stream(coord, monkeypatch):
+    tid = add_running_task(coord)
+    make_stream(coord)
+    make_stream(coord, "bap")
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    run(coord, "report", "--state", "running", "--summary", "s", "--needs-user", "push it")  # task has no stream
+    run(coord, "todo", "add", "--task", tid, "--stream", "map", "--text", "push it")
+    assert [t["id"] for t in coord.load_todos()] == [1]
+    run(coord, "todo", "add", "--task", tid, "--stream", "bap", "--text", "push it")  # merges with the same open item
+    assert len(coord.load_todos()) == 1
+    run(coord, "todo", "add", "--stream", "map", "--text", "solo")  # no task: streams must match
+    run(coord, "todo", "add", "--stream", "bap", "--text", "solo")
+    assert [(t["stream"], t["text"]) for t in coord.load_todos()][1:] == [("map", "solo"), ("bap", "solo")]

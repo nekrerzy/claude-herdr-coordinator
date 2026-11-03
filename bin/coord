@@ -2007,8 +2007,11 @@ def stream_dir(name: str) -> Path:
 
 
 def load_stream(name: str) -> dict:
-    rec = read_json(stream_dir(name) / "stream.json", None) if STREAM_RE.match(name or "") else None
-    if not rec:
+    try:
+        rec = read_json(stream_dir(name) / "stream.json", None) if STREAM_RE.match(name or "") else None
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict) or not rec.get("name"):
         known = sorted(p.parent.name for p in (HOME / "streams").glob("*/stream.json"))
         raise CoordError(f"unknown stream {name!r}" + (f" (known: {', '.join(known)})" if known else ""))
     return rec
@@ -2064,7 +2067,7 @@ def cmd_stream_add(args: argparse.Namespace) -> None:
             raise CoordError(f"stream {args.name!r} already exists (never overwritten)")
         rec = {
             "name": args.name,
-            "description": (args.description or "").strip(),
+            "description": check_text("--description", args.description, ITEM_MAX) if args.description else "",
             "repos": repos,
             "created": now_iso(),
             "lead": None,
@@ -2099,18 +2102,24 @@ def cmd_stream_note(args: argparse.Namespace) -> None:
 def cmd_stream_list(args: argparse.Namespace) -> None:
     reg = load_registry()
     todos = open_todos()
+    found = 0
     for path in sorted((HOME / "streams").glob("*/stream.json")):
-        rec = read_json(path, {})
-        name = rec["name"]
+        try:
+            rec = read_json(path, {})
+            name, repos = rec["name"], ",".join(rec.get("repos") or [])
+        except (ValueError, KeyError, TypeError):
+            print(f"coord: skipping unreadable {path}", file=sys.stderr)
+            continue
+        found += 1
         ledger = path.parent / "ledger.md"
         _, bodies = parse_ledger(ledger.read_text()) if ledger.exists() else ("", {})
         nxt = next((ln.strip() for ln in bodies.get("next", "").splitlines() if ln.strip()), "-")
         updated = datetime.fromtimestamp(ledger.stat().st_mtime).date().isoformat() if ledger.exists() else "-"
         n_todos = sum(1 for t in todos if t.get("stream") == name)
         n_tasks = len(stream_tasks(reg, name, active_only=True))
-        print(
-            f"{name}  repos={','.join(rec['repos'])}  updated={updated}  todos={n_todos}  tasks={n_tasks}  next: {nxt}"
-        )
+        print(f"{name}  repos={repos}  updated={updated}  todos={n_todos}  tasks={n_tasks}  next: {nxt}")
+    if not found:
+        print("no streams")
 
 
 def cmd_stream_show(args: argparse.Namespace) -> None:
@@ -2171,21 +2180,30 @@ def add_todos(
     source: str,
     stream: str | None = None,
 ) -> list[tuple[int, bool]]:
-    """Append (text, cmd, where) items; an open item with the same (task, stream, text) is reused, not repeated."""
+    """Append (text, cmd, where) items; an open item with the same task and text is reused, not repeated."""
     out = []
     with locked(HOME / "todo.lock"):
         items = load_todos()
-        open_ids = {(t["task"], t.get("stream"), t["text"]): t["id"] for t in items if not t["done"]}
+        open_items = [t for t in items if not t["done"]]
+
+        def find_open(text: str) -> int | None:
+            # a missing stream matches the one inherited from the task, so a report todo and a stream-tagged add merge
+            for t in open_items:
+                same_stream = t.get("stream") == stream or (task_id is not None and not (stream and t.get("stream")))
+                if (t["task"], t["text"]) == (task_id, text) and same_stream:
+                    return t["id"]
+            return None
+
         last = max((t["id"] for t in items), default=0)
         for text, cmd, where in specs:
-            if (task_id, stream, text) in open_ids:
-                out.append((open_ids[(task_id, stream, text)], False))
+            if (found_id := find_open(text)) is not None:
+                out.append((found_id, False))
                 continue
             last += 1
             ev = {"op": "add", "id": last, "ts": now_iso(), "task": task_id, "stream": stream}
             ev |= {"text": text, "cmd": cmd, "where": where}
             append_line(HOME / "todo.jsonl", {**ev, "source": source})
-            open_ids[(task_id, stream, text)] = last
+            open_items.append({"id": last, "task": task_id, "stream": stream, "text": text})
             out.append((last, True))
     return out
 
