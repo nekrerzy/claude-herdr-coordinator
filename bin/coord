@@ -2601,6 +2601,7 @@ BOARD_COLUMNS = ("Needs you", "Working", "Review", "Done", "Idle")
 BOARD_SYMBOLS = {"Needs you": "!", "Working": "●", "Review": "◆", "Done": "✓", "Idle": "○"}
 BOARD_WIDE = 100  # columns side by side from this terminal width up; stacked below
 BOARD_DONE_WINDOW = 24 * 3600
+BOARD_CAP = 8  # cards per column unless --all
 BOARD_REFRESH = 15  # redraw at least this often (seconds)
 BOARD_POLL = 2  # mtime check interval (seconds)
 
@@ -2655,7 +2656,6 @@ def board_data(stream: str | None = None, show_all: bool = False, cache: dict | 
     reg = load_registry()
     agents = agents_or_none()
     cols: dict[str, list[dict]] = {c: [] for c in BOARD_COLUMNS}
-    live_agent_streams: set[str] = set()
     n_agents = 0
 
     def card(tag: str | None, ident: str, text: str, model: str, age: float | None, ctx: str | None, mark: str = ""):
@@ -2677,6 +2677,12 @@ def board_data(stream: str | None = None, show_all: bool = False, cache: dict | 
         if state in ("planned", "cancelled"):
             continue
         report = read_report(tid) or {}
+        if (
+            state not in TERMINAL_STATES
+            and report.get("state")
+            and report.get("seq", 0) > task.get("synced_report_seq", 0)
+        ):
+            state = report["state"]  # an unsynced report wins, as sync_states would apply it (in memory only)
         ages = [a for a in (iso_age(task.get("updated")), iso_age(report.get("ts"))) if a is not None]
         age = min(ages) if ages else None
         model = f"{short_model(task['model'])}/{task['effort']}"
@@ -2687,7 +2693,6 @@ def board_data(stream: str | None = None, show_all: bool = False, cache: dict | 
         c = card(task.get("stream"), tid, title, model, age, ctx)
         if worker and state != "validated" and live in AGENT_LIVE:
             n_agents += 1
-            live_agent_streams.add(task.get("stream") or "-")
         if state == "validated":
             if show_all or (iso_age(task.get("updated")) or 0) <= BOARD_DONE_WINDOW:
                 cols["Done"].append(c)
@@ -2728,7 +2733,6 @@ def board_data(stream: str | None = None, show_all: bool = False, cache: dict | 
             cols["Needs you"].append(card(name, ident, "lead at a startup dialog", model, age, None, "blocked_dialog"))
         elif state == "live":
             n_agents += 1
-            live_agent_streams.add(name)
             ctx = board_context(lead.get("session_id"), cache)
             if name not in active:
                 cols["Idle"].append(
@@ -2757,13 +2761,23 @@ def board_data(stream: str | None = None, show_all: bool = False, cache: dict | 
                 "todo",
             )
         )
-    streams = sorted(live_agent_streams - {"-"})
+    totals = {}
+    more = {}
+    for name in BOARD_COLUMNS:
+        cols[name].sort(key=lambda c: c["age"])  # newest first
+        totals[name] = len(cols[name])
+        more[name] = 0 if show_all else max(0, len(cols[name]) - BOARD_CAP)
+        if more[name]:
+            cols[name] = cols[name][:BOARD_CAP]
+    n_streams = 1 if stream else sum(1 for _ in (HOME / "streams").glob("*/stream.json"))
     return {
         "columns": cols,
+        "totals": totals,
+        "more": more,
         "agents": n_agents,
-        "streams": len(streams),
+        "streams": n_streams,
         "watcher": bool(watcher_pid()),
-        "todos": len(open_todos()),
+        "todos": sum(len(g) for g in groups.values()),
         "herdr": agents is not None,
         "filter": stream,
         "all": show_all,
@@ -2786,13 +2800,19 @@ def board_header(data: dict) -> str:
     flt = f" · stream {data['filter']}" if data["filter"] else ""
     herdr_note = "" if data["herdr"] else " · herdr unreachable"
     return (
-        f"coord board · {data['agents']} agents across {data['streams']} streams · "
+        f"coord board · {data['agents']} agent{'s' if data['agents'] != 1 else ''} across "
+        f"{data['streams']} stream{'s' if data['streams'] != 1 else ''} · "
         f"watcher {'running' if data['watcher'] else 'STOPPED'} · {data['todos']} open todos{flt}{herdr_note}"
     )
 
 
 def board_footer(data: dict) -> str:
     return f"q quit · s stream: {data['filter'] or 'all'} · a done: {'all' if data['all'] else '24h'} · r redraw"
+
+
+def more_line(data: dict, name: str) -> str:
+    hint = "coord todo list" if name == "Needs you" else "coord status"
+    return f"+{data['more'][name]} more ({hint}; --all shows every card)"
 
 
 def render_board(data: dict, width: int = 100) -> list[str]:
@@ -2804,9 +2824,11 @@ def render_board(data: dict, width: int = 100) -> list[str]:
         cw = (width - gap * (len(BOARD_COLUMNS) - 1)) // len(BOARD_COLUMNS)
         blocks = []
         for name in BOARD_COLUMNS:
-            block = [f"{BOARD_SYMBOLS[name]} {name} ({len(cols[name])})".ljust(cw), "─" * cw]
+            block = [f"{BOARD_SYMBOLS[name]} {name} ({data['totals'][name]})".ljust(cw), "─" * cw]
             for c in cols[name]:
                 block += [ln.ljust(cw) for ln in card_lines(c, cw)] + [" " * cw]
+            if data["more"][name]:
+                block.append(clip(more_line(data, name), cw).ljust(cw))
             if not cols[name]:
                 block.append("(none)".ljust(cw))
             blocks.append(block)
@@ -2815,13 +2837,15 @@ def render_board(data: dict, width: int = 100) -> list[str]:
             out.append(line.rstrip())
     else:
         for name in BOARD_COLUMNS:
-            out.append(f"{BOARD_SYMBOLS[name]} {name} ({len(cols[name])})")
+            out.append(f"{BOARD_SYMBOLS[name]} {name} ({data['totals'][name]})")
             for c in cols[name]:
                 out += ["  " + ln for ln in card_lines(c, max(width - 2, 10))]
+            if data["more"][name]:
+                out.append("  " + more_line(data, name))
             if not cols[name]:
                 out.append("  (none)")
             out.append("")
-    if not any(cols.values()):
+    if not any(data["totals"].values()):
         out += ["", "nothing on the board yet"]
     out += ["", board_footer(data)]
     return out
@@ -2929,6 +2953,15 @@ def board_pane() -> None:
     if tab.get("pane") and pane_exists(tab["pane"]):
         print(f"board already open: tab {tab.get('tab_id')} pane {tab['pane']}")
         return
+    try:  # a tab labelled `board` that this registry does not know about (another coordinator, a manual tab)
+        listed = herdr("tab", "list", "--workspace", os.environ["HERDR_WORKSPACE_ID"])["result"]
+        tabs = listed.get("tabs") if isinstance(listed, dict) else listed
+    except (CoordError, KeyError, TypeError):
+        tabs = []
+    for t in tabs or []:
+        if isinstance(t, dict) and t.get("label") == "board":
+            print(f"board already open: tab {t.get('tab_id')}")
+            return
     res = herdr(
         "tab", "create", "--workspace", os.environ["HERDR_WORKSPACE_ID"], "--label", "board",
         "--cwd", str(HOME), "--env", f"COORD_HOME={HOME}", "--no-focus",
