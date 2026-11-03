@@ -82,6 +82,8 @@ WORKER_DENY = [
     "Bash(coord todo done *)",
     "Bash(coord stream add *)",
     "Bash(coord stream note *)",
+    "Bash(coord stream open *)",
+    "Bash(coord stream close *)",
     "Bash(herdr *)",
 ]
 WATCHER_KINDS = ("blocked_dialog", "exited", "idle_no_report")  # from Herdr's structured agent status
@@ -95,6 +97,7 @@ TODO_WHERE = ("laptop", "here")
 STREAM_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 STREAM_SECTIONS = ("next", "state", "decisions", "facts", "log")  # ledger.md order
 STREAM_REPLACE = ("next", "state")  # the others append a dated bullet
+LEAD_SETTINGS = '{"crossSessionInbound":"accept"}'  # lets the coordinator SendMessage the lead
 
 DEFAULT_POLICY: dict[str, Any] = {
     "max_active_workers": 3,
@@ -103,6 +106,7 @@ DEFAULT_POLICY: dict[str, Any] = {
         "routine": {"model": "claude-sonnet-5-5", "effort": "medium"},
         "complex": {"model": "claude-opus-5-5", "effort": "high"},
         "exceptional": {"model": "claude-fable-5-1", "effort": "high"},
+        "lead": {"model": "claude-opus-5-5", "effort": "medium"},  # stream leads (`coord stream open`)
     },
     "advisor": "disabled",
     "worktree_root": None,  # None: $COORD_HOME/worktrees (env COORD_WORKTREE_ROOT overrides)
@@ -652,6 +656,8 @@ def cmd_init(args: argparse.Namespace) -> None:
 
 def cmd_coordinator(args: argparse.Namespace) -> None:
     guard_not_worker()
+    if os.environ.get("COORD_ROLE") == "lead":
+        raise CoordError("a stream lead is not the coordinator; do not re-register the coordinator from here")
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     with registry_edit() as reg:
         rec = reg["coordinator"]
@@ -1930,9 +1936,10 @@ def cmd_watch(args: argparse.Namespace) -> None:
 # ------------------------------------------------------------------- inbox
 
 
-def inbox_cursor() -> int:
+def inbox_cursor(path: Path | None = None) -> int:
+    """The newest inbox id a consumer has read: the coordinator's inbox.cursor, or a stream's own."""
     try:
-        return int((HOME / "inbox.cursor").read_text().strip() or 0)
+        return int((path or HOME / "inbox.cursor").read_text().strip() or 0)
     except FileNotFoundError:
         return 0
 
@@ -1942,9 +1949,14 @@ def kind_matches(entry: dict, kinds: tuple[str, ...] | None) -> bool:
     return kinds is None or entry.get("kind") in kinds or entry.get("kind") not in INBOX_KINDS
 
 
-def unread_inbox(kinds: tuple[str, ...] | None = None) -> list[dict]:
-    cur = inbox_cursor()
-    return [e for e in read_jsonl(HOME / "inbox.jsonl") if e.get("id", 0) > cur and kind_matches(e, kinds)]
+def unread_inbox(kinds: tuple[str, ...] | None = None, cursor: Path | None = None, owner: Any = None) -> list[dict]:
+    """Unread entries for one consumer; `owner(entry)` limits them to that consumer's tasks."""
+    cur = inbox_cursor(cursor)
+    return [
+        e
+        for e in read_jsonl(HOME / "inbox.jsonl")
+        if e.get("id", 0) > cur and kind_matches(e, kinds) and (owner is None or owner(e))
+    ]
 
 
 def kinds_arg(value: str) -> tuple[str, ...]:
@@ -1955,22 +1967,65 @@ def kinds_arg(value: str) -> tuple[str, ...]:
     return kinds
 
 
+def live_lead_streams() -> set[str]:
+    """Streams whose recorded lead is live in Herdr; empty if Herdr cannot be asked (the coordinator then wakes)."""
+    try:
+        agents = live_agents()
+    except CoordError:
+        return set()
+    out = set()
+    for path in (HOME / "streams").glob("*/stream.json"):
+        try:
+            rec = read_json(path, {})
+            if lead_state(rec, agents)[0] == "live":
+                out.add(rec["name"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def inbox_owner(stream: str | None, exclude_led: bool) -> Any:
+    """Entry filter for --stream / --exclude-led; task streams and live leads are re-read at most every 10 s."""
+    if not stream and not exclude_led:
+        return None
+    cache: dict[str, Any] = {"at": -1e9}
+
+    def owner(entry: dict) -> bool:
+        if time.time() - cache["at"] > 10:
+            cache.update(
+                at=time.time(),
+                streams={tid: t.get("stream") for tid, t in load_registry()["tasks"].items()},
+                led=live_lead_streams() if exclude_led else set(),
+            )
+        task_stream = cache["streams"].get(entry.get("task"))
+        return task_stream == stream if stream else task_stream not in cache["led"]
+
+    return owner
+
+
 def cmd_inbox(args: argparse.Namespace) -> None:
     """Print unread notifications; with --wait, block until one arrives (used to wake the coordinator).
 
     --kinds/--actionable filter what is listed and what wakes a wait. The cursor still advances to the
     newest entry printed, so other-kind entries older than it are read too (counted, not printed;
-    `coord inbox --all` shows them); newer ones stay unread.
+    `coord inbox --all` shows them); newer ones stay unread. --stream reads and moves that stream's
+    own cursor (its lead's); --exclude-led skips tasks whose stream has a live lead.
     """
     guard_not_worker()
     kinds = args.kinds
+    if args.stream:
+        load_stream(args.stream)
+    cursor = stream_dir(args.stream) / "inbox.cursor" if args.stream else HOME / "inbox.cursor"
+    owner = inbox_owner(args.stream, args.exclude_led)
     if args.all:
-        entries = [e for e in read_jsonl(HOME / "inbox.jsonl") if kind_matches(e, kinds)][-args.limit :]
+        entries = [
+            e for e in read_jsonl(HOME / "inbox.jsonl") if kind_matches(e, kinds) and (owner is None or owner(e))
+        ][-args.limit :]
     elif args.wait:
-        with locked(HOME / "inbox.wait.lock", blocking=False):
+        with locked(cursor.with_name("inbox.wait.lock"), blocking=False):
             deadline = time.time() + args.timeout if args.timeout else None
             last_check = 0.0
-            while not (entries := unread_inbox(kinds)):
+            while not (entries := unread_inbox(kinds, cursor, owner)):
                 if deadline and time.time() > deadline:
                     print("no notifications (timeout)")
                     return
@@ -1981,9 +2036,9 @@ def cmd_inbox(args: argparse.Namespace) -> None:
                         return
                 time.sleep(1)
             time.sleep(args.batch)
-            entries = unread_inbox(kinds)
+            entries = unread_inbox(kinds, cursor, owner)
     else:
-        entries = unread_inbox(kinds)
+        entries = unread_inbox(kinds, cursor, owner)
     if not entries:
         print("no unread notifications")
         return
@@ -1993,10 +2048,12 @@ def cmd_inbox(args: argparse.Namespace) -> None:
     if args.all or args.peek:
         return
     newest = max(e["id"] for e in entries)
-    skipped = sum(1 for e in unread_inbox() if e.get("id", 0) < newest and not kind_matches(e, kinds))
-    atomic_write(HOME / "inbox.cursor", str(newest))
+    shown = {e["id"] for e in entries}
+    skipped = sum(1 for e in unread_inbox(None, cursor) if e.get("id", 0) < newest and e.get("id") not in shown)
+    atomic_write(cursor, str(newest))
     if skipped:
-        print(f"(+{skipped} entries of other kinds marked read; `coord inbox --all` shows them)")
+        other = "other kinds" if owner is None else "other kinds or consumers"
+        print(f"(+{skipped} entries of {other} marked read; `coord inbox --all` shows them)")
 
 
 # ----------------------------------------------------------------- streams
@@ -2052,6 +2109,202 @@ def stream_tasks(reg: dict, name: str, *, active_only: bool = False) -> list[dic
     ]
 
 
+def lead_name(stream: str) -> str:
+    return f"lead-{stream}"
+
+
+def lead_as_task(rec: dict) -> dict:
+    """A stream's lead in the task shape live_state/stop_worker/close_worker_view expect."""
+    lead = rec.get("lead") or {}
+    worker = {"pane_id": lead.get("pane"), "tab_id": lead.get("tab"), "session_id": lead.get("session_id")}
+    return {"id": lead_name(rec["name"]), "worker": worker}
+
+
+def lead_state(rec: dict, agents: dict[str, dict]) -> tuple[str, str]:
+    """(live|closed|none, raw Herdr state) for a stream's recorded lead."""
+    lead = rec.get("lead") or {}
+    if not lead.get("pane"):
+        return ("closed" if lead.get("session_id") else "none"), "none"
+    live, _ = live_state(lead_as_task(rec), agents)
+    return ("live" if live in AGENT_LIVE else "closed"), live
+
+
+@contextmanager
+def edit_stream(name: str) -> Iterator[dict]:
+    """Lock, load, yield, and atomically save one stream.json (lead records live here)."""
+    with locked(stream_dir(name) / "stream.lock"):
+        rec = load_stream(name)
+        yield rec
+        atomic_write(stream_dir(name) / "stream.json", json.dumps(rec, indent=2) + "\n")
+
+
+def lead_kickoff(name: str, resumed: bool) -> str:
+    skill = "coord-lead:lead-protocol"
+    if resumed:
+        return (
+            f"coord restarted you as the lead of workstream {name}. Load the {skill} skill again and follow "
+            "its start-up steps (rules, ledger, your tasks, your inbox wait); do not repeat completed work."
+        )
+    return f"You are the lead of workstream {name}. Load the {skill} skill now and follow it."
+
+
+def kick_lead(name: str, resumed: bool) -> str:
+    """Send the lead its one kickoff prompt; never resent. Later traffic goes through SendMessage."""
+    try:
+        herdr(
+            "agent",
+            "prompt",
+            lead_name(name),
+            lead_kickoff(name, resumed),
+            "--wait",
+            "--until",
+            "working",
+            "--until",
+            "blocked",
+            "--timeout",
+            "30000",
+            timeout=60,
+        )
+        status = "prompted"
+    except CoordError as exc:
+        status = f"prompt_unconfirmed:{getattr(exc, 'code', 'error')}"  # never auto-resend; inspect first
+    with edit_stream(name) as rec:
+        rec["lead"].update(status=status, prompted=now_iso())
+    log_event("lead_kickoff", None, f"{lead_name(name)} {status}", stream=name)
+    return status
+
+
+def cmd_stream_open(args: argparse.Namespace) -> None:
+    """Start (or resume) a stream's lead session in a Herdr tab of its own; a live lead is left alone."""
+    guard_not_worker()
+    guard_herdr()
+    name = load_stream(args.name)["name"]
+    policy = load_policy()
+    sel = resolve_model(policy, "lead", args.model, args.effort)
+    d = stream_dir(name)
+    with locked(d / ".open.lock", blocking=False):
+        rec = load_stream(name)
+        agents = live_agents()
+        state, raw = lead_state(rec, agents)
+        lead = rec.get("lead") or {}
+        if state == "live":
+            where = f"{lead_name(name)} in tab {lead.get('tab')} pane {lead.get('pane')} ({raw})"
+            if lead.get("prompted"):
+                print(f"{name}: lead already live: {where}; session {lead.get('session_id')}")
+                return
+            if raw == "blocked":
+                print(f"{name}: lead is at a startup dialog: {where}. Answer it there, then re-run this command.")
+                return
+            status = kick_lead(name, bool(lead.get("resumed")))
+            print(f"{name}: lead live: {where}; kickoff [{status}]")
+            return
+        if raw == "exited":
+            close_worker_view(lead_as_task(rec)["worker"])
+        previous = lead.get("session_id")
+        resumed = bool(previous and not args.fresh and transcript_path(previous))
+        session_id = previous if previous and not args.fresh else str(uuid.uuid4())
+        claude_args = ["--name", lead_name(name)]
+        for plugin in ("coord-lead", "coord-ui"):  # plugins load per session, so again on every resume
+            if (TOOL_DIR / "plugins" / plugin).is_dir():
+                claude_args += ["--plugin-dir", str(TOOL_DIR / "plugins" / plugin)]
+        claude_args += ["--settings", LEAD_SETTINGS, "--permission-mode", "auto"]
+        claude_args += ["--model", sel["model"], "--effort", sel["effort"]]
+        claude_args += ["--resume", session_id] if resumed else ["--session-id", session_id]
+        env = {"COORD_HOME": str(HOME), "COORD_STREAM": name, "COORD_ROLE": "lead"}
+        if policy.get("advisor", "disabled") == "disabled":
+            env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"
+        if not (d / "inbox.cursor").exists():  # the lead's wake-ups start now, not with the stream's history
+            newest = max((e.get("id", 0) for e in read_jsonl(HOME / "inbox.jsonl")), default=0)
+            atomic_write(d / "inbox.cursor", str(newest))
+        tab, pane = new_worker_tab(lead_name(name), str(d), env)
+        new_lead = {
+            "session_id": session_id,
+            "pane": pane,
+            "tab": tab,
+            "model": sel["model"],
+            "effort": sel["effort"],
+            "started": now_iso(),
+            "resumed": resumed,
+            "status": "starting",
+        }
+        if previous and previous != session_id:
+            new_lead["previous_sessions"] = [*lead.get("previous_sessions", []), previous]
+        with edit_stream(name) as cur:
+            cur["lead"] = new_lead
+        log_event("lead_open", None, f"{lead_name(name)} pane {pane}", stream=name, pane=pane)
+        time.sleep(0.5)
+        try:
+            herdr(
+                "agent",
+                "start",
+                lead_name(name),
+                "--kind",
+                "claude",
+                "--pane",
+                pane,
+                "--timeout",
+                "90000",
+                "--",
+                *claude_args,
+                timeout=120,
+            )
+        except CoordError as exc:
+            code = getattr(exc, "code", "error")
+            with edit_stream(name) as cur:
+                cur["lead"]["status"] = f"start_error:{code}"
+            [(n, _)] = add_todos(
+                None,
+                [
+                    (
+                        f"Answer the startup dialog (folder trust) in Herdr tab {lead_name(name)}, "
+                        f"then re-run: coord stream open {name}",
+                        f"coord stream open {name}",
+                        "here",
+                    )
+                ],
+                "stream-open",
+                name,
+            )
+            print(
+                f"{name}: lead started in tab {lead_name(name)} (pane {pane}) but is not ready ({exc}). "
+                f"It is probably at the folder-trust dialog: answer it there (todo #{n}), then run "
+                f"`coord stream open {name}` to send the kickoff."
+            )
+            return
+        status = kick_lead(name, resumed)
+    print(
+        f"{name}: lead {lead_name(name)} tab={tab} pane={pane} session={session_id} "
+        f"{sel['model']}/{sel['effort']} {'resumed' if resumed else 'fresh'} [{status}]"
+    )
+
+
+def cmd_stream_close(args: argparse.Namespace) -> None:
+    """Stop a stream's lead and close its tab; its session id is kept so `stream open` resumes it."""
+    guard_not_worker()
+    rec = load_stream(args.name)
+    lead = rec.get("lead") or {}
+    if not lead.get("pane"):
+        raise CoordError(f"{args.name} has no open lead" + (" (already closed)" if lead.get("session_id") else ""))
+    stop_worker(lead_as_task(rec), force=args.force)
+    with edit_stream(args.name) as cur:
+        cur["lead"].update(status="closed", closed=now_iso(), pane=None, tab=None)
+    log_event("lead_closed", None, f"{lead_name(args.name)} closed", stream=args.name)
+    print(f"{args.name}: lead closed (session {lead.get('session_id')} resumes with `coord stream open {args.name}`)")
+
+
+def cmd_stream_answers(args: argparse.Namespace) -> None:
+    """Print the lead's last N end-of-turn messages (recorded by the coord-lead Stop hook) verbatim."""
+    load_stream(args.name)
+    entries = [e for e in read_jsonl(stream_dir(args.name) / "answers.jsonl") if isinstance(e.get("text"), str)]
+    if not entries:
+        print(f"{args.name}: no answers recorded")
+        return
+    for e in entries[-max(args.last, 1) :]:
+        cut = " (truncated)" if e.get("truncated") else ""
+        print(f"--- {e.get('ts', '-')} session {e.get('session_id', '-')}{cut}")
+        print(e["text"])
+
+
 def cmd_stream_add(args: argparse.Namespace) -> None:
     guard_not_worker()
     if not STREAM_RE.match(args.name):
@@ -2099,10 +2352,28 @@ def cmd_stream_note(args: argparse.Namespace) -> None:
     print(f"{args.name}: {sec} {'replaced' if sec in STREAM_REPLACE else 'appended'}")
 
 
+def lead_text(rec: dict, agents: dict[str, dict] | None) -> str:
+    """`live:lead-map`, `closed:lead-map`, `none`, or `unknown:lead-map` when Herdr cannot be asked."""
+    lead = rec.get("lead") or {}
+    if not lead.get("session_id") and not lead.get("pane"):
+        return "none"
+    state = lead_state(rec, agents)[0] if agents is not None else ("unknown" if lead.get("pane") else "closed")
+    return f"{state}:{lead_name(rec['name'])}"
+
+
+def agents_or_none() -> dict[str, dict] | None:
+    try:
+        return live_agents()
+    except CoordError:
+        return None
+
+
 def cmd_stream_list(args: argparse.Namespace) -> None:
     reg = load_registry()
     todos = open_todos()
     found = 0
+    agents: dict[str, dict] | None = None  # Herdr is asked once, only if some stream has an open lead
+    asked = False
     for path in sorted((HOME / "streams").glob("*/stream.json")):
         try:
             rec = read_json(path, {})
@@ -2117,17 +2388,27 @@ def cmd_stream_list(args: argparse.Namespace) -> None:
         updated = datetime.fromtimestamp(ledger.stat().st_mtime).date().isoformat() if ledger.exists() else "-"
         n_todos = sum(1 for t in todos if t.get("stream") == name)
         n_tasks = len(stream_tasks(reg, name, active_only=True))
-        print(f"{name}  repos={repos}  updated={updated}  todos={n_todos}  tasks={n_tasks}  next: {nxt}")
+        if not asked and (rec.get("lead") or {}).get("pane"):
+            agents, asked = agents_or_none(), True
+        lead = lead_text(rec, agents if asked else {})
+        print(f"{name}  repos={repos}  updated={updated}  todos={n_todos}  tasks={n_tasks}  lead={lead}  next: {nxt}")
     if not found:
         print("no streams")
 
 
 def cmd_stream_show(args: argparse.Namespace) -> None:
-    load_stream(args.name)
+    rec = load_stream(args.name)
     print((stream_dir(args.name) / "ledger.md").read_text().rstrip())
     if args.ledger_only:
         return
     reg = load_registry()
+    lead = rec.get("lead") or {}
+    print(f"\n## Lead\n\n{lead_text(rec, agents_or_none() if lead.get('pane') else {})}")
+    if lead.get("session_id"):
+        print(
+            f"session {lead['session_id']} {lead.get('model')}/{lead.get('effort')} started {lead.get('started')} "
+            f"status {lead.get('status')}" + (f" tab {lead['tab']} pane {lead['pane']}" if lead.get("pane") else "")
+        )
     print("\n## Tasks\n")
     tasks = stream_tasks(reg, args.name)
     for t in tasks:
@@ -2689,6 +2970,11 @@ def build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--peek", action="store_true", help="do not mark as read")
     ib.add_argument("--all", action="store_true")
     ib.add_argument("--limit", type=int, default=30)
+    og = ib.add_mutually_exclusive_group()
+    og.add_argument("--stream", help="only this stream's tasks, on the stream's own cursor (its lead's wake-up)")
+    og.add_argument(
+        "--exclude-led", action="store_true", help="skip tasks whose stream has a live lead (the coordinator's wake-up)"
+    )
     ib.set_defaults(fn=cmd_inbox)
 
     sm = sub.add_parser("stream", help="workstreams: one ledger per project").add_subparsers(
@@ -2710,6 +2996,26 @@ def build_parser() -> argparse.ArgumentParser:
     sms.add_argument("name")
     sms.add_argument("--ledger-only", action="store_true")
     sms.set_defaults(fn=cmd_stream_show)
+    smo = sm.add_parser(
+        "open",
+        help="(coordinator) start or resume the stream's lead session in its own Herdr tab",
+        description="Start the stream's lead (Claude session lead-<name>, cwd $COORD_HOME/streams/<name>/) in a "
+        "Herdr tab, resuming its recorded session unless --fresh. A live lead is left alone. If startup stops at "
+        "a dialog (folder trust), a todo is added: answer it in the tab, then run this again to send the kickoff.",
+    )
+    smo.add_argument("name")
+    smo.add_argument("--model", help="default: policy tier 'lead'")
+    smo.add_argument("--effort", choices=EFFORTS, help="default: policy tier 'lead'")
+    smo.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the recorded one")
+    smo.set_defaults(fn=cmd_stream_open)
+    smc = sm.add_parser("close", help="(coordinator) stop the stream's lead and close its tab; the session is kept")
+    smc.add_argument("name")
+    smc.add_argument("--force", action="store_true", help="interrupt even if working")
+    smc.set_defaults(fn=cmd_stream_close)
+    smw = sm.add_parser("answers", help="the lead's last end-of-turn messages, verbatim (coord-lead Stop hook)")
+    smw.add_argument("name")
+    smw.add_argument("--last", type=int, default=1, help="how many (default 1)")
+    smw.set_defaults(fn=cmd_stream_answers)
 
     td = sub.add_parser("todo", help="the user's 'needs you' list").add_subparsers(dest="action", required=True)
     tda = td.add_parser("add", help="(coordinator) add one action for the user")

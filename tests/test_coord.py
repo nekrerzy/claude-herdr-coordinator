@@ -16,9 +16,18 @@ FAKE_HERDR = r"""#!/usr/bin/env python3
 import json, os, sys
 state = json.load(open(os.environ["FAKE_HERDR_STATE"]))
 args = sys.argv[1:]
+with open(os.environ["FAKE_HERDR_STATE"] + ".calls", "a") as log:
+    log.write(json.dumps(args) + "\n")
 def err(code):
     print(json.dumps({"error": {"code": code, "message": code}}), file=sys.stderr); sys.exit(1)
-if args[:2] == ["agent", "list"]:
+if args[:2] == ["tab", "create"]:
+    n = sum(1 for _ in open(os.environ["FAKE_HERDR_STATE"] + ".calls"))
+    print(json.dumps({"result": {"tab": {"tab_id": f"w1:t{n}"}, "root_pane": {"pane_id": f"w1:p{n}"}}}))
+elif args[:2] == ["agent", "start"] and state.get("start_error"):
+    err(state["start_error"])
+elif args[:2] in (["agent", "start"], ["agent", "prompt"], ["tab", "close"], ["agent", "send-keys"]):
+    print(json.dumps({"result": {}}))
+elif args[:2] == ["agent", "list"]:
     print(json.dumps({"result": {"agents": state["agents"]}}))
 elif args[:2] == ["pane", "get"]:
     if args[2] in state["panes"]:
@@ -68,8 +77,9 @@ def coord(tmp_path, monkeypatch):
         ),
     )
 
-    def set_herdr(agents, panes=None):
-        state.write_text(json.dumps({"agents": agents, "panes": panes or [a["pane_id"] for a in agents]}))
+    def set_herdr(agents, panes=None, **extra):
+        panes = [a["pane_id"] for a in agents] if panes is None else panes
+        state.write_text(json.dumps({"agents": agents, "panes": panes, **extra}))
 
     set_herdr([])
     mod.set_herdr = set_herdr
@@ -754,8 +764,8 @@ def test_stream_list_and_show(coord, capsys):
     run(coord, "stream", "list")
     lines = capsys.readouterr().out.splitlines()
     today = coord.datetime.now().date().isoformat()
-    assert lines[0] == f"map  repos=r  updated={today}  todos=1  tasks=1  next: ship it"
-    assert lines[1].startswith("quiet  repos=r") and lines[1].endswith("todos=0  tasks=0  next: -")
+    assert lines[0] == f"map  repos=r  updated={today}  todos=1  tasks=1  lead=none  next: ship it"
+    assert lines[1].startswith("quiet  repos=r") and lines[1].endswith("todos=0  tasks=0  lead=none  next: -")
     run(coord, "stream", "show", "map")
     out = capsys.readouterr().out
     assert "## Next" in out and "ship it" in out
@@ -891,3 +901,308 @@ def test_todo_dedup_merges_missing_stream_with_task_stream(coord, monkeypatch):
     run(coord, "todo", "add", "--stream", "map", "--text", "solo")  # no task: streams must match
     run(coord, "todo", "add", "--stream", "bap", "--text", "solo")
     assert [(t["stream"], t["text"]) for t in coord.load_todos()][1:] == [("map", "solo"), ("bap", "solo")]
+
+
+# ------------------------------------------------------------- stream leads
+
+
+def herdr_calls(coord):
+    path = Path(os.environ["FAKE_HERDR_STATE"] + ".calls")
+    calls = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    path.unlink(missing_ok=True)
+    return [c for c in calls if c[:2] not in (["agent", "list"], ["pane", "get"])]
+
+
+def lead_rec(coord, name="map"):
+    return json.loads((coord.HOME / "streams" / name / "stream.json").read_text())["lead"]
+
+
+@pytest.fixture
+def leads(coord, monkeypatch):
+    monkeypatch.setattr(coord.time, "sleep", lambda s: None)
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    make_stream(coord)
+    herdr_calls(coord)
+    return coord
+
+
+def start_argv(calls):
+    start = next(c for c in calls if c[:2] == ["agent", "start"])
+    return start, start[start.index("--") + 1 :]
+
+
+def test_stream_open_fresh_builds_argv_and_records_lead(leads, capsys):
+    coord = leads
+    run(coord, "stream", "open", "map")
+    calls = herdr_calls(coord)
+    assert [c[:2] for c in calls] == [["tab", "create"], ["agent", "start"], ["agent", "prompt"]]
+    tab = calls[0]
+    d = coord.HOME / "streams" / "map"
+    assert tab[tab.index("--label") + 1] == "lead-map" and tab[tab.index("--cwd") + 1] == str(d)
+    envs = [tab[i + 1] for i, a in enumerate(tab) if a == "--env"]
+    assert {"COORD_STREAM=map", f"COORD_HOME={coord.HOME}", "COORD_ROLE=lead"} <= set(envs)
+    start, argv = start_argv(calls)
+    assert start[2] == "lead-map" and start[start.index("--kind") + 1] == "claude"
+    assert argv[argv.index("--name") + 1] == "lead-map"
+    plugins = [argv[i + 1] for i, a in enumerate(argv) if a == "--plugin-dir"]
+    assert plugins[0] == str(ROOT / "plugins" / "coord-lead")
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"crossSessionInbound": "accept"}
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
+    assert (argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]) == ("claude-opus-5-5", "medium")
+    assert "--resume" not in argv
+    lead = lead_rec(coord)
+    assert argv[argv.index("--session-id") + 1] == lead["session_id"]
+    assert (lead["pane"], lead["tab"], lead["model"], lead["effort"]) == (
+        start[start.index("--pane") + 1],
+        start[start.index("--pane") + 1].replace(":p", ":t"),  # the fake numbers tab and pane alike
+        "claude-opus-5-5",
+        "medium",
+    )
+    assert lead["started"] and lead["status"] == "prompted"
+    prompt = calls[2]
+    assert prompt[2] == "lead-map" and "coord-lead:lead-protocol" in prompt[3] and "--wait" in prompt
+    assert (d / "inbox.cursor").read_text() == "0"
+    assert "fresh [prompted]" in capsys.readouterr().out
+
+
+def test_stream_open_on_live_lead_is_a_noop(leads, capsys):
+    coord = leads
+    run(coord, "stream", "open", "map")
+    lead = lead_rec(coord)
+    herdr_calls(coord)
+    coord.set_herdr([agent(lead["pane"], "idle", 1, session=lead["session_id"])])
+    capsys.readouterr()
+    run(coord, "stream", "open", "map", "--fresh")
+    assert herdr_calls(coord) == [] and lead_rec(coord) == lead
+    assert "already live" in capsys.readouterr().out
+    run(coord, "stream", "list")
+    assert "lead=live:lead-map" in capsys.readouterr().out
+    run(coord, "stream", "show", "map")
+    out = capsys.readouterr().out
+    assert "## Lead\n\nlive:lead-map" in out and lead["session_id"] in out
+
+
+def test_stream_open_resumes_recorded_session_with_overrides(leads, capsys):
+    coord = leads
+    run(coord, "stream", "open", "map")
+    sid = lead_rec(coord)["session_id"]
+    (coord.CLAUDE_PROJECTS / "p").mkdir(parents=True)
+    (coord.CLAUDE_PROJECTS / "p" / f"{sid}.jsonl").write_text("{}\n")
+    coord.set_herdr([], panes=[])  # the old lead is gone
+    herdr_calls(coord)
+    run(coord, "stream", "open", "map", "--model", "claude-sonnet-5-5", "--effort", "high")
+    calls = herdr_calls(coord)
+    _, argv = start_argv(calls)
+    assert argv[argv.index("--resume") + 1] == sid and "--session-id" not in argv
+    assert (argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]) == ("claude-sonnet-5-5", "high")
+    assert "--plugin-dir" in argv  # plugins are passed again on resume
+    assert "restarted you" in calls[-1][3]
+    lead = lead_rec(coord)
+    assert (lead["session_id"], lead["resumed"], lead["model"], lead["effort"]) == (
+        sid,
+        True,
+        "claude-sonnet-5-5",
+        "high",
+    )
+    coord.set_herdr([], panes=[])
+    run(coord, "stream", "open", "map", "--fresh")
+    _, argv = start_argv(herdr_calls(coord))
+    new = lead_rec(coord)
+    assert (
+        "--resume" not in argv
+        and new["session_id"] != sid
+        and argv[argv.index("--session-id") + 1] == new["session_id"]
+    )
+    assert new["previous_sessions"] == [sid] and (new["model"], new["effort"]) == ("claude-opus-5-5", "medium")
+
+
+def test_stream_open_reuses_session_id_without_transcript(leads):
+    coord = leads
+    run(coord, "stream", "open", "map")
+    sid = lead_rec(coord)["session_id"]
+    coord.set_herdr([], panes=[])
+    herdr_calls(coord)
+    run(coord, "stream", "open", "map")
+    _, argv = start_argv(herdr_calls(coord))
+    assert argv[argv.index("--session-id") + 1] == sid and "--resume" not in argv  # never produced a transcript
+
+
+def test_stream_open_policy_lead_tier(leads, coord):
+    coord.atomic_write(
+        coord.HOME / "policy.json", json.dumps({"tiers": {"lead": {"model": "claude-fable-5-1", "effort": "high"}}})
+    )
+    run(coord, "stream", "open", "map")
+    _, argv = start_argv(herdr_calls(coord))
+    assert (argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]) == ("claude-fable-5-1", "high")
+    assert coord.DEFAULT_POLICY["tiers"]["lead"] == {"model": "claude-opus-5-5", "effort": "medium"}
+    assert coord.main(["stream", "open", "map", "--model", "gpt-5"]) == 1
+    assert coord.main(["stream", "open", "nope"]) == 1
+
+
+def test_stream_open_blocked_startup_adds_todo_then_kicks_once(leads, capsys):
+    coord = leads
+    coord.set_herdr([], start_error="agent_not_ready")
+    capsys.readouterr()
+    run(coord, "stream", "open", "map")  # exit 0 with a clear message
+    out = capsys.readouterr().out
+    assert "not ready" in out and "todo #1" in out
+    calls = herdr_calls(coord)
+    assert [c[:2] for c in calls] == [["tab", "create"], ["agent", "start"]]  # no kickoff typed
+    [todo] = coord.open_todos()
+    assert todo["stream"] == "map" and "lead-map" in todo["text"] and todo["cmd"] == "coord stream open map"
+    lead = lead_rec(coord)
+    assert lead["status"] == "start_error:agent_not_ready" and not lead.get("prompted")
+    coord.set_herdr([agent(lead["pane"], "blocked", 1, session=lead["session_id"])])
+    run(coord, "stream", "open", "map")  # still at the dialog: nothing typed
+    assert herdr_calls(coord) == [] and "startup dialog" in capsys.readouterr().out
+    coord.set_herdr([agent(lead["pane"], "idle", 2, session=lead["session_id"])])  # the user answered it
+    run(coord, "stream", "open", "map")
+    calls = herdr_calls(coord)
+    assert [c[:3] for c in calls] == [["agent", "prompt", "lead-map"]]
+    assert lead_rec(coord)["status"] == "prompted"
+    run(coord, "stream", "open", "map")
+    assert herdr_calls(coord) == []  # the kickoff is sent exactly once
+
+
+def test_stream_close_keeps_session_for_resume(leads, capsys):
+    coord = leads
+    run(coord, "stream", "open", "map")
+    lead = lead_rec(coord)
+    coord.set_herdr([agent(lead["pane"], "working", 1, session=lead["session_id"])])
+    assert coord.main(["stream", "close", "map"]) == 1  # working: needs --force
+    coord.set_herdr([], panes=[lead["pane"]])  # claude exited; the tab is still open
+    herdr_calls(coord)
+    run(coord, "stream", "close", "map")
+    assert ["tab", "close", lead["tab"]] in herdr_calls(coord)
+    closed = lead_rec(coord)
+    assert closed["session_id"] == lead["session_id"] and closed["status"] == "closed" and closed["pane"] is None
+    capsys.readouterr()
+    run(coord, "stream", "list")
+    assert "lead=closed:lead-map" in capsys.readouterr().out
+    assert coord.main(["stream", "close", "map"]) == 1  # already closed
+
+
+def test_stream_answers_prints_verbatim(leads, capsys):
+    coord = leads
+    capsys.readouterr()
+    run(coord, "stream", "answers", "map")
+    assert "no answers" in capsys.readouterr().out
+    path = coord.HOME / "streams" / "map" / "answers.jsonl"
+    texts = ["first answer", "## Status\n\n- `x` is *3*\n  indented\ttab  \n\nend", "third"]
+    for i, t in enumerate(texts):
+        coord.append_line(path, {"ts": f"2026-11-02T10:0{i}:00", "session_id": "s", "text": t})
+    with open(path, "a") as fh:
+        fh.write("not json\n")
+    run(coord, "stream", "answers", "map")
+    assert capsys.readouterr().out == "--- 2026-11-02T10:02:00 session s\nthird\n"
+    run(coord, "stream", "answers", "map", "--last", "2")
+    out = capsys.readouterr().out
+    assert out == f"--- 2026-11-02T10:01:00 session s\n{texts[1]}\n--- 2026-11-02T10:02:00 session s\nthird\n"
+    assert coord.main(["stream", "answers", "nope"]) == 1
+
+
+def test_inbox_stream_and_exclude_led_keep_separate_cursors(leads, capsys, monkeypatch):
+    coord = leads
+    monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)
+    make_stream(coord, "bap")
+    for tid, stream in (("t-map", "map"), ("t-bap", "bap"), ("t-free", None)):
+        run(coord, "task", "add", "--title", tid, "--repo", "r", "--id", tid, *(["--stream", stream] if stream else []))
+    with coord.edit_stream("bap") as rec:
+        rec["lead"] = {"session_id": "lb", "pane": "w1:p50", "tab": "w1:t50"}
+    coord.set_herdr([agent("w1:p50", "idle", 1, session="lb")])  # bap has a live lead; map has none
+    for tid in ("t-map", "t-bap", "t-free"):
+        notify(coord, "ready_for_review", task=tid)
+    notify(coord, "running", task="t-bap")
+    capsys.readouterr()
+    run(coord, "inbox", "--wait", "--actionable", "--exclude-led", "--batch", "0")
+    out = capsys.readouterr().out
+    assert "[t-map]" in out and "[t-free]" in out and "[t-bap]" not in out
+    assert coord.inbox_cursor() == 3 and "+1 entries of other kinds or consumers" in out
+    bap_cursor = coord.HOME / "streams" / "bap" / "inbox.cursor"
+    run(coord, "inbox", "--wait", "--actionable", "--stream", "bap", "--batch", "0")
+    out = capsys.readouterr().out
+    assert "[t-bap] ready_for_review" in out and "[t-map]" not in out and "running" not in out
+    assert coord.inbox_cursor(bap_cursor) == 2 and coord.inbox_cursor() == 3  # neither consumes the other's
+    run(coord, "inbox", "--stream", "map")
+    assert "[t-map]" in capsys.readouterr().out  # map's own cursor still had it
+    assert coord.inbox_cursor(coord.HOME / "streams" / "map" / "inbox.cursor") == 1
+    run(coord, "inbox", "--stream", "bap")
+    assert "[t-bap] running" in capsys.readouterr().out
+    coord.set_herdr([], panes=[])  # bap's lead is gone: the coordinator takes its events again
+    notify(coord, "failed", task="t-bap")
+    run(coord, "inbox", "--wait", "--actionable", "--exclude-led", "--batch", "0")
+    assert "[t-bap] failed" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        coord.main(["inbox", "--stream", "map", "--exclude-led"])
+    assert coord.main(["inbox", "--stream", "nope"]) == 1
+
+
+def test_workers_cannot_open_or_close_leads(leads, monkeypatch):
+    coord = leads
+    assert "Bash(coord stream open *)" in coord.WORKER_DENY and "Bash(coord stream close *)" in coord.WORKER_DENY
+    monkeypatch.setenv("COORD_ROLE", "worker")
+    assert coord.main(["stream", "open", "map"]) == 1 and coord.main(["stream", "close", "map"]) == 1
+    assert herdr_calls(coord) == []
+    monkeypatch.setenv("COORD_ROLE", "lead")
+    assert coord.main(["coordinator"]) == 1  # a lead never re-registers the coordinator
+
+
+# ------------------------------------------------------- coord-lead Stop hook
+
+HOOK = ROOT / "plugins" / "coord-lead" / "hooks" / "record_answer.py"
+
+
+def run_hook(tmp_path, stdin, stream="map"):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COORD_")}
+    env["COORD_HOME"] = str(tmp_path / "home")
+    if stream is not None:
+        env["COORD_STREAM"] = stream
+    return subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, text=True, env=env)
+
+
+def test_stop_hook_appends_json_lines_and_caps_size(tmp_path):
+    d = tmp_path / "home" / "streams" / "map"
+    d.mkdir(parents=True)
+    (d / "stream.json").write_text('{"name": "map"}')
+    event = {"session_id": "s-1", "transcript_path": "/x.jsonl", "last_assistant_message": 'line 1\n"quoted" ✓'}
+    assert run_hook(tmp_path, json.dumps(event)).returncode == 0
+    big = {"session_id": "s-1", "last_assistant_message": "é" * 150_000}  # 300 KB of UTF-8
+    assert run_hook(tmp_path, json.dumps(big)).returncode == 0
+    lines = (d / "answers.jsonl").read_text().splitlines()
+    first, second = (json.loads(x) for x in lines)
+    assert first["text"] == 'line 1\n"quoted" ✓' and first["session_id"] == "s-1" and first["ts"]
+    assert "truncated" not in first
+    assert second["truncated"] is True and len(second["text"].encode()) <= 200 * 1024
+    assert second["text"] == "é" * (200 * 1024 // 2)
+
+
+def test_stop_hook_never_fails_the_turn(tmp_path):
+    d = tmp_path / "home" / "streams" / "map"
+    d.mkdir(parents=True)
+    (d / "stream.json").write_text('{"name": "map"}')
+    good = json.dumps({"session_id": "s", "last_assistant_message": "hi"})
+    for stdin, stream in (
+        ("not json", "map"),
+        ("[1, 2]", "map"),
+        (json.dumps({"session_id": "s"}), "map"),  # no message
+        (good, None),  # COORD_STREAM unset
+        (good, ""),
+        (good, "../escape"),
+        (good, "other"),  # no such stream: nothing is created
+    ):
+        out = run_hook(tmp_path, stdin, stream)
+        assert out.returncode == 0 and out.stdout == ""
+    assert not (d / "answers.jsonl").exists()
+    assert not (tmp_path / "home" / "streams" / "other").exists() and not (tmp_path / "home" / "escape").exists()
+    (d / "answers.jsonl").mkdir()  # unwritable target
+    assert run_hook(tmp_path, good).returncode == 0
+
+
+def test_coord_lead_plugin_layout():
+    plugin = ROOT / "plugins" / "coord-lead"
+    assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "coord-lead"
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"]["Stop"][0]["hooks"][0]
+    assert hooks["type"] == "command" and "record_answer.py" in hooks["command"]
+    skill = (plugin / "skills" / "lead-protocol" / "SKILL.md").read_text()
+    assert skill.startswith("---\nname: lead-protocol\n")
+    assert "coord inbox --wait --actionable --stream $COORD_STREAM" in skill and "lead-rules.md" in skill
