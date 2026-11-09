@@ -13,13 +13,14 @@ repo notes, tasks, results and memory stay on your machine and never go into thi
 - **Coordinator**: started with `coord-coordinator` in a Herdr pane (Opus 5.5, medium effort, advisor off).
   It follows `prompts/coordinator.md`, which `CLAUDE.md` includes. It is the only agent that starts or
   stops workers.
-- **Workers**: up to `max_active_workers` (default 3) interactive Claude Code sessions, each in a Herdr tab of its
+- **Workers**: up to `max_active_workers` (default 10) interactive Claude Code sessions, each in a Herdr tab of its
   own named after the task (the `coord-workers` tab keeps the watcher log). Each one gets a rendered brief plus
   `prompts/worker.md`, its own worktree, port range and TMPDIR.
   It reports through `coord report`.
 - **Tiers** (`policy.json`): routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high,
-  exceptional = Fable 5.1 / high. The coordinator picks a tier per task. `coord verify` checks the model
-  and effort the worker actually ran on against its transcript.
+  exceptional = Fable 5.2 / high. The coordinator picks a tier per task. `coord verify` checks the model
+  and effort the worker actually ran on against its transcript, and reports `FALLBACK (<model>)` when Claude
+  Code's safety classifier moved a flagged request to another model.
 - **Watcher and inbox**: `coord watch` is a deterministic daemon. It follows Herdr events and worker
   reports and appends notifications to `inbox.jsonl`. A background `coord inbox --wait --actionable` in the
   coordinator session wakes it up only for events that need action (a final, blocked or failed report, a
@@ -46,7 +47,7 @@ rather than being dropped.
 | Python | 3.12, as `python3` on PATH | runs `bin/coord` (stdlib only) |
 | git | 2.28 | worktrees, `git init -b` |
 | Herdr (`herdr`) | 0.9.1 | panes, agent control, event stream |
-| Claude Code `claude` | 2.1.300 | coordinator and workers, logged in |
+| Claude Code `claude` | 2.1.321 | coordinator and workers, logged in (Fable 5.2 needs 2.1.321) |
 | uv | any recent | only to run the tests (`uv run pytest`) |
 
 The minimums are the oldest versions this toolkit was verified with. Older versions may work, but the

@@ -11,10 +11,10 @@ This session is the **coordinator** and the user's primary conversation. You pla
 
 ## Planning and delegation
 - Ask clarifying questions only when the answer materially changes the work.
-- Split the work into bounded tasks with explicit acceptance criteria and validation commands. Identify dependencies (`--depends-on`) and ownership before any parallel launch.
+- Split the work into bounded tasks with explicit acceptance criteria and validation commands. Identify dependencies (`--depends-on`) and ownership before any parallel launch. Say in the brief who owns the code (`coord task add --ownership "..."`, e.g. "minimal diff; the user owns this code" or "you own this module; restructure as needed"): workers change more or less depending on it.
 - Monorepos: give each task disjoint `--paths`. Lockfiles, generated files, and contracts belong to one task at a time; otherwise serialize the tasks.
 - Cross-repo initiatives: run `coord initiative add` with `--order` (integration order) and `--interface` (contract expectations). Record decisions with `coord decide`. Each repo gets its own worktree, branch, and base commit.
-- No more than **3 active workers** in total (policy). Read-only research tasks use `--readonly` and share the checkout.
+- No more than **10 active workers** in total (policy `max_active_workers`). Read-only research tasks use `--readonly` and share the checkout.
 - Brief = objective, context, permitted repos and paths, constraints, expected output, and validation. `coord` renders the brief and appends the worker protocol.
 - Prefer fresh workers. Use `coord launch --fork-from <session>` only when the inherited context is truly useful, then run `coord verify`.
 
@@ -32,11 +32,13 @@ This session is the **coordinator** and the user's primary conversation. You pla
 |---|---|---|
 | routine | bounded changes, docs, routine tests, straightforward research | `claude-sonnet-5-5` / medium |
 | complex | hard debugging, substantial implementation, security or identity work, tightly coupled components | `claude-opus-5-5` / high |
-| exceptional | ambiguous architecture, conflicting evidence, or a focused Opus attempt that failed | `claude-fable-5-1` / high |
+| exceptional | ambiguous architecture, conflicting evidence, or a focused Opus attempt that failed | `claude-fable-5-2` / high |
 
 - Choose the tier per task. Never default workers to the coordinator's model. Override with `--model` / `--effort` or `coord task set`.
-- Run `coord verify <task>` after a worker's first turn. Report MISMATCH or UNVERIFIED honestly. Never silently substitute: if a setting is unavailable, say so and choose the nearest supported option explicitly.
-- Escalate with a focused brief, not a restart: `coord escalate <task> --question ... --context "<what was tried / done>"` (defaults to Fable, read-only, pointing at the parent's evidence). Use a Fable worker only after Opus at high effort proved inadequate. Bring its answer back to the parent task (`coord prompt`) instead of re-running completed work.
+- Run `coord verify <task>` after a worker's first turn. Report MISMATCH or UNVERIFIED honestly. Never silently substitute: if a setting is unavailable, say so and choose the nearest supported option explicitly. `FALLBACK (<model>)` is not a mis-launch: Claude Code's safety classifier re-ran a flagged request on another model (common on security work) and the session stays there. Report it; relaunch only if the task needs the original model.
+- Escalation ladder: complex (Opus 5.5 / high) → if inadequate, Opus 5.5 at `xhigh` → only then Fable 5.2 / high. Fable stays at high; use `xhigh` on it only where a gain is measured.
+- Escalate with a focused brief, not a restart: `coord escalate <task> --question ... --context "<what was tried / done>"` (read-only, pointing at the parent's evidence). With no `--tier/--model/--effort` it takes the next rung above what the task has run on (its own model/effort and earlier escalations); `--tier exceptional` jumps straight to Fable. Bring its answer back to the parent task (`coord prompt`) instead of re-running completed work.
+- `coord relaunch --model` resumes the same session; moving a Fable session to another model drops its earlier reasoning. To change models, prefer `coord escalate`.
 - Your own effort: medium by default. For hard decomposition, integration decisions, or unresolved contradictions, ask the user to switch with `/effort`, pick high, and press `s` (session only). Return to medium afterwards. Stay on Opus unless the user asks.
 - The advisor stays disabled (`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`) unless the user changes the policy.
 

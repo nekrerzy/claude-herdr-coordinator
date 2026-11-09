@@ -23,20 +23,21 @@ coord repo add infra ~/src/infra --instructions $COORD_HOME/repo-notes/infra.md 
 coord initiative add rename --title "..." --repos api web --order api,web --interface "GET /u returns display_name"
 coord task add --title "..." --repo mono --paths packages/a --objective "..." \
   --accept "..." --validate "pytest packages/a"          # routine tier by default
+coord task add ... --ownership "minimal diff; the user owns this code"   # optional brief line (or "you own this module; restructure as needed")
 coord task add --title "..." --repo api --tier complex --initiative rename ...
 coord task add --title "..." --repo web --repo api:read --depends-on t003 ...
 coord task add --title "survey X" --repo api --readonly  # research; shares the checkout
 coord launch <task> [--dry-run]                           # worktree + pane + worker + kickoff
 ```
 Repo notes (extra per-repo rules such as access limits) are personal: keep them in `$COORD_HOME/repo-notes/`, never in the toolkit repo; `examples/repo-notes.example.md` shows the format.
-`launch` refuses: a duplicate live worker, unmet dependencies, more than 3 active workers, overlapping paths in the same repo, or calls from a worker.
+`launch` refuses: a duplicate live worker, unmet dependencies, more than `max_active_workers` (default 10) active workers, overlapping paths in the same repo, or calls from a worker.
 
 ## Status and inspection
 ```bash
 coord status [--all|--json]   # task, repos, worker@pane, model/effort (✓ = verified from transcript), state, live, report, next
 coord show <task>             # brief/progress/result, commits + diffstat per worktree, events, token usage
 coord peek <task>             # the worker's terminal
-coord verify [task]           # requested vs actual model/effort/advisor, recorded vs Herdr session id
+coord verify [task]           # requested vs actual model/effort/advisor, recorded vs Herdr session id; OK, MISMATCH, UNVERIFIED or FALLBACK (<model>) after a safety-classifier fallback
 coord show <task> --brief     # review digest: state, live, verified model, headline, needs-you items, links,
                               # commits, one diffstat line per worktree (no result.md, progress or events)
 coord inbox [--all]           # all unread notifications (marks them read)
@@ -105,12 +106,13 @@ Wake-ups per consumer: the coordinator keeps `$COORD_HOME/inbox.cursor`; each st
 `coord board [--stream S] [--all] [--once]` shows workers, leads and hand-offs as columns: Needs you, Working, Review, Done (24h; `--all` for older and to lift the 8-card cap per column), Idle (exited and idle_no_report are marked, not success). Keys: `q`, `s` stream filter, `a` all/24h, `r` redraw. Read-only. `coord board --pane` opens it in a Herdr tab labelled `board` (not focused; reused if present).
 
 ## Model and effort
-Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.1 / high.
+Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.2 / high (needs Claude Code 2.1.321). Escalation ladder: Opus 5.5 / high → Opus 5.5 / xhigh → Fable 5.2 / high.
 ```bash
 coord task add ... --tier complex | --model claude-opus-5-5 --effort high
 coord task set <task> --effort xhigh --reason "..."        # before launch (or applies at next relaunch)
 coord relaunch <task> --model claude-opus-5-5 --effort high --stop --reason "..."  # same session, new model
 ```
+A relaunch onto another model keeps the session but drops a Fable session's earlier reasoning; to change models, prefer `coord escalate`.
 Every worker gets `--model`, `--effort`, `CLAUDE_CODE_EFFORT_LEVEL` (highest precedence), and `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`.
 Workers also get `--disallowedTools` denying coordinator-only `coord` subcommands, `herdr`, and edits to `registry.json`, so worker management stays with the coordinator. This is enforced by Claude permissions; it is not an OS sandbox.
 
@@ -134,10 +136,11 @@ Checks: `claude plugin validate plugins/coord-ui` and `claude plugin test plugin
 
 ## Escalate a hard question
 ```bash
-coord escalate <task> --question "..." --context "what was tried / completed"   # Fable 5.1 / high, read-only
+coord escalate <task> --question "..." --context "what was tried / completed"   # read-only, next rung up
+coord escalate <task> --tier exceptional --question "..."                       # straight to Fable 5.2 / high
 coord launch <escalation-task>
 ```
-Then feed the answer back with `coord prompt <task> "..."` instead of restarting the work. On some plans, the first Fable use needs your one-time usage-credit consent (`/model fable` in any session); until then a Fable worker stops at startup and `coord launch` reports it.
+With no `--tier/--model/--effort`, the escalation takes the next rung above what the task has run on (its own model/effort and earlier escalations): complex tier (Opus 5.5 / high), then Opus 5.5 / xhigh, then exceptional (Fable 5.2 / high). Then feed the answer back with `coord prompt <task> "..."` instead of restarting the work. On some plans, the first Fable use needs your one-time usage-credit consent (`/model fable` in any session); until then a Fable worker stops at startup and `coord launch` reports it.
 
 ## Redirect, cancel, close, resume
 ```bash

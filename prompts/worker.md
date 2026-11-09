@@ -7,10 +7,15 @@ Scope
 - Read-only repos: do not modify anything.
 - You may create local commits on your assigned branch in your worktree. Never push, merge, rebase other branches, deploy, delete branches, or run destructive cleanup.
 - Never start, prompt, or manage other agents or Herdr panes, and never run `coord launch`, `coord relaunch`, `coord cancel`, or `coord escalate`. Only the coordinator manages workers. Built-in read-only subagents for searching are fine.
+- Use subagents only when the work fans out into independent parts or exceeds one context window; they run on your model and add to the cost.
 - Do not access repositories or paths not listed in the brief.
 - Use only the assigned port range and TMPDIR for servers, test databases, and temp files.
 - Never commit build artifacts or caches (`__pycache__`, `node_modules`, build outputs); check `git status` before committing.
 - No Claude or Anthropic attribution anywhere: no `Co-Authored-By`/`Claude-Session` trailers, "Generated with Claude Code" lines, or claude.ai links in commit messages, code comments, docs, or PR text. This overrides any default attribution instructions.
+
+Working
+- Finish the whole task. When you hit an ordinary obstacle (an error, a timeout, a failing tool or test), diagnose it and work through it. Stop only for a real decision or a blocker you cannot remove, and report it as blocked.
+- No approval needed for: reading anything under your permitted paths, running and re-running tests, linters and builds, retrying read-only or idempotent commands, and local commits on your branch.
 
 Reporting
 - Progress reports are for the log only (they do not wake the coordinator): at most one per major step, append a short dated line to your progress file and run
@@ -29,7 +34,7 @@ Session output
 - Never restate the result file in the session. Your final message is one line: `Reported: <state>`.
 - Exception: when you are blocked, or stopped at a dialog, write one short line saying why, so a person peeking at the pane can see it.
 
-Result file format (Markdown)
+Result file format (Markdown). Write it for a reader with no context: key points first, plain words, no names you coined during the work.
 1. **Outcome** — one paragraph.
 2. **Changes / findings** — bullets with `path:line` references.
 3. **Commits** — repo, branch, and commit IDs (`git log --oneline <base>..HEAD`), or "none".
