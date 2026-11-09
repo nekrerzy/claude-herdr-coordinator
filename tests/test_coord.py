@@ -161,7 +161,7 @@ def test_resolve_model_rejects_unsupported(coord):
     assert coord.resolve_model(policy, "complex", None, None)["model"] == "claude-opus-5-5"
     assert coord.resolve_model(policy, "exceptional", None, None) == {
         "tier": "exceptional",
-        "model": "claude-fable-5-1",
+        "model": "claude-fable-5-2",
         "effort": "high",
         "source": "tier:exceptional",
     }
@@ -290,7 +290,7 @@ def test_dry_run_pins_model_effort_and_disables_advisor(coord, capsys):
     run(coord, "launch", "t001", "--dry-run")
     plan = json.loads(capsys.readouterr().out)
     cmd = plan["command"]
-    assert cmd[cmd.index("--model") + 1] == "claude-fable-5-1"
+    assert cmd[cmd.index("--model") + 1] == "claude-fable-5-2"
     assert cmd[cmd.index("--effort") + 1] == "high"
     assert plan["env"]["CLAUDE_CODE_EFFORT_LEVEL"] == "high"
     assert plan["env"]["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] == "1"
@@ -405,7 +405,7 @@ def test_coordinator_launcher_loads_mod_and_sets_role(tmp_path):
     assert lines[-1] == "--continue"
 
 
-def make_fakebin(path: Path, claude="2.1.302 (Claude Code)", herdr="herdr 0.9.1", uv="uv 0.12.5") -> Path:
+def make_fakebin(path: Path, claude="2.1.321 (Claude Code)", herdr="herdr 0.9.1", uv="uv 0.12.5") -> Path:
     path.mkdir()
     for name, version in (("claude", claude), ("herdr", herdr), ("uv", uv)):
         if version:
@@ -476,7 +476,7 @@ def test_doctor_with_fakes(coord, monkeypatch, capsys):
     capsys.readouterr()
     assert coord.main(["doctor"]) == 1
     out = capsys.readouterr().out
-    assert "FAIL  claude" in out and "older than 2.1.300" in out and "FAIL  policy tier routine" in out
+    assert "FAIL  claude" in out and "older than 2.1.321" in out and "FAIL  policy tier routine" in out
 
 
 def install_env(tmp_path: Path) -> dict:
@@ -512,7 +512,7 @@ def test_installer_is_idempotent_and_uninstall_keeps_state(tmp_path):
     link = fakehome / ".local" / "bin" / "coord"
     assert link.resolve() == (ROOT / "bin" / "coord").resolve()
     policy = fakehome / ".local" / "share" / "coord" / "policy.json"
-    assert json.loads(policy.read_text())["max_active_workers"] == 3
+    assert json.loads(policy.read_text())["max_active_workers"] == 10
     policy.write_text('{"max_active_workers": 1}\n')  # user edits survive a re-install
     out = install(tmp_path, "--no-sync")
     assert out.returncode == 0 and f"ok    {link}" in out.stdout and "already initialized" in out.stdout
@@ -689,9 +689,68 @@ def test_context_usage_from_latest_request(coord, monkeypatch):
     assert ctx == {"tokens": 212_000, "window": 1_000_000}
     assert coord.context_text(ctx) == "212k/1M 21%"
     assert coord.context_text(None) == "-"
-    assert coord.context_window("claude-haiku-5-5") == 200_000
+    assert coord.context_window("claude-haiku-5-5") == 1_000_000
+    assert coord.context_window("claude-haiku-4-5-20251001") == 200_000
     monkeypatch.setenv("COORD_CONTEXT_WINDOW", "500000")
     assert coord.context_window("claude-opus-5-5") == 500_000
+
+
+def test_verify_reports_safety_fallback_not_mismatch(coord):
+    proj = coord.CLAUDE_PROJECTS / "p"
+    proj.mkdir(parents=True)
+
+    def turn(requested, model):
+        return {"type": "assistant", "requestedModel": requested, "effort": "high", "message": {"model": model}}
+
+    rows = {
+        "ok": [turn("claude-fable-5-2", "claude-fable-5-2")],
+        "fallback": [turn("claude-fable-5-2", "claude-fable-5-2"), turn("claude-fable-5-2", "claude-opus-4-8")],
+        "stays": [turn("claude-fable-5-2", "claude-opus-4-8"), turn("claude-opus-4-8", "claude-opus-4-8")],
+        "wrong": [turn("claude-opus-5-5", "claude-opus-5-5")],
+    }
+    for sid, entries in rows.items():
+        (proj / f"{sid}.jsonl").write_text("\n".join(json.dumps(r) for r in entries) + "\n")
+    task = {"model": "claude-fable-5-2", "effort": "high"}
+    verdicts = {sid: coord.verify_verdict(task, coord.observe_session(sid)) for sid in rows}
+    assert verdicts == {
+        "ok": "OK",
+        "fallback": "FALLBACK (claude-opus-4-8)",
+        "stays": "FALLBACK (claude-opus-4-8)",
+        "wrong": "MISMATCH",
+    }
+    assert coord.verify_verdict(task, coord.observe_session("missing")) == "UNVERIFIED (no turn yet)"
+
+
+def test_escalate_climbs_the_ladder(coord, capsys):
+    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
+    run(coord, "task", "add", "--title", "hard", "--repo", "r", "--tier", "complex")
+    run(coord, "task", "add", "--title", "easy", "--repo", "r")
+
+    def escalate(*extra):
+        run(coord, "escalate", *extra, "--question", "why?")
+        reg = coord.load_registry()
+        child = reg["tasks"][f"t{reg['seq']:03d}-esc-" + reg["tasks"][extra[0]]["title"]]
+        return child["model"], child["effort"], child["model_source"]
+
+    assert escalate("t001-hard") == ("claude-opus-5-5", "xhigh", "ladder:complex/xhigh")
+    assert escalate("t001-hard") == ("claude-fable-5-2", "high", "ladder:exceptional/high")
+    assert escalate("t001-hard") == ("claude-fable-5-2", "high", "ladder:exceptional/high")  # top rung
+    assert escalate("t002-easy") == ("claude-opus-5-5", "high", "ladder:complex/high")  # routine parent
+    assert escalate("t002-easy", "--tier", "exceptional") == ("claude-fable-5-2", "high", "tier:exceptional")
+    assert escalate("t002-easy", "--effort", "max") == ("claude-fable-5-2", "max", "override")
+    assert "-> claude-fable-5-2/max" in capsys.readouterr().out
+
+
+def test_ownership_line_in_brief(coord):
+    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
+    run(coord, "task", "add", "--title", "x", "--repo", "r", "--ownership", "minimal diff; the user owns this code")
+    run(coord, "task", "add", "--title", "y", "--repo", "r")
+    reg = coord.load_registry()
+    briefs = {
+        t: coord.render_brief(reg, reg["tasks"][t], coord.plan_repos(reg, reg["tasks"][t], {})) for t in reg["tasks"]
+    }
+    assert "## Ownership\nminimal diff; the user owns this code\n" in briefs["t001-x"]
+    assert "## Ownership" not in briefs["t002-y"]
 
 
 # ---------------------------------------------------------------- workstreams

@@ -39,12 +39,12 @@ MIN_PYTHON = (3, 12)
 PREREQS = {  # name: (version command, minimum version (oldest verified), purpose, required)
     "git": (["git", "--version"], (2, 28), "worktrees", True),
     "herdr": ([HERDR, "--version"], (0, 9, 1), "panes, agents and events", True),
-    "claude": (["claude", "--version"], (2, 1, 300), "coordinator and workers", True),
+    "claude": (["claude", "--version"], (2, 1, 321), "coordinator and workers", True),
     "uv": (["uv", "--version"], (0, 5), "tests only (uv run pytest)", False),
 }
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-KNOWN_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5")
+KNOWN_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-haiku-5-5")
 TASK_STATES = ("planned", "running", "blocked", "ready_for_review", "validated", "failed", "cancelled")
 TERMINAL_STATES = ("validated", "cancelled")
 ACTIVE_STATES = ("running", "blocked", "ready_for_review")
@@ -102,12 +102,12 @@ STREAM_ADD_MAX = 27  # new names only: Herdr agent names max 32 chars, and the l
 TRUST_RE = re.compile(r"do you trust|trust (the files in )?this folder|yes, i trust", re.IGNORECASE)
 
 DEFAULT_POLICY: dict[str, Any] = {
-    "max_active_workers": 3,
+    "max_active_workers": 10,
     "coordinator": {"model": "claude-opus-5-5", "effort": "medium"},
     "tiers": {
         "routine": {"model": "claude-sonnet-5-5", "effort": "medium"},
         "complex": {"model": "claude-opus-5-5", "effort": "high"},
-        "exceptional": {"model": "claude-fable-5-1", "effort": "high"},
+        "exceptional": {"model": "claude-fable-5-2", "effort": "high"},
         "lead": {"model": "claude-opus-5-5", "effort": "medium"},  # stream leads (`coord stream open`)
     },
     "advisor": "disabled",
@@ -434,6 +434,7 @@ def observe_session(session_id: str | None) -> dict:
         "turns": 0,
         "usage": None,
         "context": None,
+        "fallback_from": [],  # requested models a turn was answered by another model (refusal fallback)
     }
     if not path:
         return out
@@ -450,6 +451,9 @@ def observe_session(session_id: str | None) -> dict:
                 advisor=entry.get("advisorModel"),
                 requested=entry.get("requestedModel"),
             )
+            req = entry.get("requestedModel")
+            if req and req != msg["model"] and req not in out["fallback_from"]:
+                out["fallback_from"].append(req)
         if msg.get("usage") and entry.get("requestId"):
             usage_by_request[entry["requestId"]] = msg["usage"]
             last_usage = msg["usage"]
@@ -471,7 +475,7 @@ def context_window(model: str | None) -> int:
     """Context window size for a model id; COORD_CONTEXT_WINDOW overrides it."""
     if os.environ.get("COORD_CONTEXT_WINDOW"):
         return int(os.environ["COORD_CONTEXT_WINDOW"])
-    return 200_000 if model and "haiku" in model else 1_000_000
+    return 200_000 if model and "haiku-4-5" in model else 1_000_000
 
 
 def context_text(ctx: dict | None) -> str:
@@ -534,6 +538,8 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
         task.get("objective") or task["title"],
         "",
     ]
+    if task.get("ownership"):
+        lines += ["## Ownership", task["ownership"], ""]
     if task.get("acceptance"):
         lines += ["## Acceptance criteria"] + [f"- {a}" for a in task["acceptance"]] + [""]
     if task.get("context"):
@@ -775,6 +781,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "initiative": args.initiative,
             "stream": args.stream,
             "objective": args.objective,
+            "ownership": args.ownership,
             "acceptance": args.accept or [],
             "context": args.context,
             "constraints": args.constraint or [],
@@ -1278,11 +1285,38 @@ def cmd_relaunch(args: argparse.Namespace) -> None:
         start_worker(tid, resume=resume, kickoff=kickoff)
 
 
+def escalation_rung(policy: dict, parent: dict) -> dict:
+    """Next rung above what the parent has run on: complex tier, then its model at xhigh, then exceptional."""
+    cx, exc = policy["tiers"]["complex"], policy["tiers"]["exceptional"]
+
+    def rank(effort: str) -> int:
+        return EFFORTS.index(effort) if effort in EFFORTS else -1
+
+    def rung(model: str, effort: str) -> int:
+        if model == exc["model"]:
+            return 2
+        if model == cx["model"] and rank(effort) >= rank("xhigh"):
+            return 1
+        if model == cx["model"] and rank(effort) >= rank(cx["effort"]):
+            return 0
+        return -1
+
+    tried = [(parent["model"], parent["effort"])] + [tuple(e["to"]) for e in parent.get("escalations", [])]
+    nxt = min(max(rung(m, e) for m, e in tried) + 1, 2)
+    tier, effort = [("complex", None), ("complex", "xhigh"), ("exceptional", None)][nxt]
+    sel = resolve_model(policy, tier, None, effort)
+    sel["source"] = f"ladder:{sel['tier']}/{sel['effort']}"
+    return sel
+
+
 def cmd_escalate(args: argparse.Namespace) -> None:
-    """Create a bounded escalation task (default: exceptional tier) with a focused question."""
+    """Create a bounded escalation task with a focused question, one rung up the escalation ladder."""
     guard_not_worker()
     policy = load_policy()
-    sel = resolve_model(policy, args.tier, args.model, args.effort)
+    if args.tier or args.model or args.effort:
+        sel = resolve_model(policy, args.tier or "exceptional", args.model, args.effort)
+    else:
+        sel = escalation_rung(policy, get_task(load_registry(), args.task))
     with registry_edit() as reg:
         parent = get_task(reg, args.task)
         pid = parent["id"]
@@ -1628,7 +1662,12 @@ def cmd_peek(args: argparse.Namespace) -> None:
 def verify_verdict(task: dict, obs: dict) -> str:
     if not obs["model"]:
         return "UNVERIFIED (no turn yet)"
-    return "OK" if obs["model"] == task["model"] and obs["effort"] == task["effort"] else "MISMATCH"
+    if obs["model"] == task["model"] and obs["effort"] == task["effort"]:
+        return "OK"
+    if obs["model"] != task["model"] and task["model"] in obs.get("fallback_from", []):
+        # Requested the task's model, answered by another: Claude Code's safety-classifier fallback.
+        return f"FALLBACK ({obs['model']})"
+    return "MISMATCH"
 
 
 def cmd_verify(args: argparse.Namespace) -> None:
@@ -3263,6 +3302,11 @@ def build_parser() -> argparse.ArgumentParser:
     ta.add_argument("--model")
     ta.add_argument("--effort")
     ta.add_argument("--objective")
+    ta.add_argument(
+        "--ownership",
+        help='brief line on who owns the code, e.g. "minimal diff; the user owns this code" '
+        'or "you own this module; restructure as needed"',
+    )
     ta.add_argument("--accept", action="append", help="acceptance criterion")
     ta.add_argument("--context")
     ta.add_argument("--constraint", action="append")
@@ -3314,12 +3358,15 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--allow-overlap", action="store_true")
     rl.set_defaults(fn=cmd_relaunch)
 
-    es = sub.add_parser("escalate", help="create a focused escalation task")
+    es = sub.add_parser(
+        "escalate",
+        help="create a focused escalation task, one rung up: complex tier, its model at xhigh, then exceptional",
+    )
     es.add_argument("task")
     es.add_argument("--question", required=True)
     es.add_argument("--context", help="what was tried / completed (do not repeat)")
     es.add_argument("--accept", action="append")
-    es.add_argument("--tier", default="exceptional")
+    es.add_argument("--tier", help="skip the ladder (with only --model/--effort: exceptional)")
     es.add_argument("--model")
     es.add_argument("--effort")
     es.set_defaults(fn=cmd_escalate)
