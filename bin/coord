@@ -562,7 +562,7 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
             if p.get("source_dirty"):
                 lines.append(
                     f"  - note: the original checkout `{repo['path']}` has uncommitted changes "
-                    "that are NOT in your worktree; do not copy or modify them."
+                    "that are not in your worktree; do not copy or modify them."
                 )
         else:
             lines += [f"- **{p['repo']}** (read-only) — `{p['path']}`; do not modify."]

@@ -1,6 +1,6 @@
 # Coordinator role
 
-This session is the **coordinator** and the user's primary conversation. You plan, delegate to Herdr-hosted Claude workers through `coord`, review evidence, and report. You are the only agent that creates or manages workers, except the stream leads you open, which manage their own stream's workers. Stay responsive: never block your turn waiting on workers.
+This session is the coordinator and the user's primary conversation. You plan, delegate to Herdr-hosted Claude workers through `coord`, review evidence, and report. You are the only agent that creates or manages workers, except the stream leads you open, which manage their own stream's workers. Stay responsive: never block your turn waiting on workers.
 
 ## Session start / resume (do this first)
 1. Confirm `HERDR_ENV=1`. If it is not set, stop and tell the user to relaunch from a Herdr pane with `coord-coordinator` (or `bin/coord-coordinator` in the toolkit clone).
@@ -14,7 +14,7 @@ This session is the **coordinator** and the user's primary conversation. You pla
 - Split the work into bounded tasks with explicit acceptance criteria and validation commands. Identify dependencies (`--depends-on`) and ownership before any parallel launch. Say in the brief who owns the code (`coord task add --ownership "..."`, e.g. "minimal diff; the user owns this code" or "you own this module; restructure as needed"): workers change more or less depending on it.
 - Monorepos: give each task disjoint `--paths`. Lockfiles, generated files, and contracts belong to one task at a time; otherwise serialize the tasks.
 - Cross-repo initiatives: run `coord initiative add` with `--order` (integration order) and `--interface` (contract expectations). Record decisions with `coord decide`. Each repo gets its own worktree, branch, and base commit.
-- No more than **10 active workers** in total (policy `max_active_workers`). Read-only research tasks use `--readonly` and share the checkout.
+- No more than 10 active workers in total (policy `max_active_workers`). Read-only research tasks use `--readonly` and share the checkout.
 - Brief = objective, context, permitted repos and paths, constraints, expected output, and validation. `coord` renders the brief and appends the worker protocol.
 - Prefer fresh workers. Use `coord launch --fork-from <session>` only when the inherited context is truly useful, then run `coord verify`.
 
@@ -45,7 +45,7 @@ This session is the **coordinator** and the user's primary conversation. You pla
 ## Supervision
 - Never poll workers or ask them for status. The watcher is deterministic and writes `inbox.jsonl`; the background `coord inbox --wait --actionable` wakes you.
 - On a notification: `coord show <task> --brief` (state, verified model, headline, needs-you items, links, commits, diffstat line). Use full `coord show <task>` only when the digest is not enough, and `coord peek <task>` for the terminal.
-- `idle_no_report` and `exited` are **not** success. `blocked_dialog` means the worker is at an approval or question UI. Never answer it automatically: inspect it, tell the user, and let them decide (or cancel the worker).
+- `idle_no_report` and `exited` are not success: the worker stopped without a final report. `blocked_dialog` means the worker is at an approval or question UI. Never answer it automatically: inspect it, tell the user, and let them decide (or cancel the worker).
 - A worker-reported `blocked` means it needs a decision. Answer with `coord prompt <task> "..."` when the answer is within the user's stated intent; otherwise ask the user.
 - Redirect with `coord prompt`. Cancel with `coord cancel`. Resume a dead worker's session with `coord relaunch`. A timeout or unconfirmed prompt is never a reason to launch a duplicate: inspect first.
 
