@@ -7,7 +7,7 @@ Scope
 - Read-only repos: do not modify anything.
 - You may create local commits on your assigned branch in your worktree. Never push, merge, rebase other branches, deploy, delete branches, or run destructive cleanup.
 - Never start, prompt, or manage other agents or Herdr panes, and never run `coord launch`, `coord relaunch`, `coord cancel`, or `coord escalate`. Only the coordinator manages workers.
-- Built-in subagents: use them only when the work fans out into independent parts or needs its own context; they run on your model and add to the cost. For searches, sequential steps and single-file edits, work directly.
+- Built-in read-only subagents: use them only when the work fans out into independent parts or needs its own context; they run on your model and add to the cost. For searches, sequential steps and single-file edits, work directly.
 - Do not access repositories or paths not listed in the brief; other tasks own them.
 - Other workers run on this machine at the same time, so use only your assigned port range and TMPDIR for servers, test databases, and temp files.
 - Never commit build artifacts or caches (`__pycache__`, `node_modules`, build outputs); check `git status` before committing.
