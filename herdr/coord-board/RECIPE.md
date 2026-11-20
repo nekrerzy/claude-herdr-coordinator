@@ -4,7 +4,7 @@ coord's workers as a board in the Herdr app. A pinned **Board** tab, with a yell
 - what needs you (a blocked worker, a worker at an approval dialog, a failed task, an open hand-off), with what it asks,
 - what's working,
 - what's ready to land (waiting for the coordinator's review),
-- what finished in the last 24 hours,
+- what finished in the last hour,
 - today's numbers.
 
 The board only shows. It never merges, pushes, closes or sets anything: the coordinator session approves and lands work. Its buttons show a worker's screen, copy a hand-off's command (never run it), and open a task's `result.md` or links.
@@ -30,7 +30,7 @@ Slate's palette: near-black `#121214`, JetBrains Mono for everything (Geist isn'
    - `OPEN TODOS`: every open hand-off (`coord todo list`), with the number of live workers under it.
 3. **NEXT MOVE.** A yellow-bordered banner, shown while anything needs you: the most urgent card (a dialog, then blocked, then failed, then hand-offs; oldest first), with `<task> asks: “<question>”` or `<task>: #<n> <hand-off>`, its stream, how long it has waited, and **Copy** (the first hand-off), **Focus ⏎** and **Go to agent** when the worker's pane is still there.
 4. **Stream chips.** `all n`, then one chip per coord stream (`-` for tasks without one) with its colour dot and count, plus a yellow dot when a card there needs you. A click filters, a second click clears. The key hint and **◎ Focus F** sit on the right.
-5. **Four columns**, each scrolling on its own: NEEDS YOU (pulsing yellow dot), WORKING (spinner), READY TO LAND (green dot), DONE (blue `#6fb3f2` dot, `last 24h`). A card has a 3px left bar in its column's colour; the selected card gets a `#625187` border. Each card shows:
+5. **Four columns**, each scrolling on its own: NEEDS YOU (pulsing yellow dot), WORKING (spinner), READY TO LAND (green dot), DONE (blue `#6fb3f2` dot, `last hour`). A card has a 3px left bar in its column's colour; the selected card gets a `#625187` border. Each card shows:
    - the Claude icon (Herdr's program icon), the stream chip, the task id and a timer: `waiting 16d` (yellow), `4m` (working), `ready 7h 04m` (green) or `validated 3h ago`. The timer runs from the task's last change: its registry `updated`, its last report or its newest hand-off.
    - the task's title, then the worker's last headline (muted).
    - NEEDS YOU: a box with what is asked: `ASKS YOU · at a dialog` and the question read off the worker's screen; `ASKS YOU · blocked` and the worker's headline; `ASKS YOU · ✗ failed`; or `NEEDS YOU` and the open hand-offs.
@@ -58,7 +58,7 @@ Slate's palette: near-black `#121214`, JetBrains Mono for everything (Geist isn'
   | WORKING | `running` | none if live `working`; `stopped` if `idle`/`done`; `gone` if `exited`/`gone`/`replaced`; `unknown` otherwise |
   | READY TO LAND | `ready_for_review` (its hand-offs show under `AFTER REVIEW`: they are post-review steps) | none |
   | READY TO LAND | `validated` whose worker coord hasn't closed | `validated` |
-  | DONE | `validated` (worker closed) or `cancelled`, changed in the last 24h | `validated` / `cancelled` |
+  | DONE | `validated` (worker closed) or `cancelled`, changed in the last hour | `validated` / `cancelled` |
 
   `planned` tasks without hand-offs aren't shown. An escalation (`coord escalate`) is its own task in its own column; the parent shows `↑ escalated to <child> (<state>)`.
 - **Questions:** every 5s it runs `coord peek <task> --lines 40` on each task at a dialog and takes the lowest line that ends in a question, the same rule as Slate. A blocked report's question is its headline.

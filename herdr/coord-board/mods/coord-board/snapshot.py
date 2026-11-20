@@ -12,7 +12,7 @@ Columns (from coord's TASK_STATES and live worker states; see RECIPE.md):
   working  state running (live working; or stopped/gone without a final report: marked)
   ready    state ready_for_review (its open todos show on the card), or validated with the worker
            not yet closed
-  done     validated (worker closed) or cancelled, changed in the last 24 h
+  done     validated (worker closed) or cancelled, changed in the last hour
 Planned tasks without todos are not shown. Stream-level todos (no task) become one card per stream.
 """
 
@@ -27,7 +27,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-DONE_WINDOW = 24 * 3600
+DONE_WINDOW = 3600
 GONE = ("exited", "gone", "replaced")
 NEEDS_ORDER = {"dialog": 0, "blocked": 1, "failed": 2, "todo": 3}
 

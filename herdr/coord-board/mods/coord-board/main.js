@@ -480,7 +480,7 @@ export default class CoordBoard extends View {
         .child(mono(11, C.dim, label))
         .child(div().px(5).rounded(8).bg(C.raised).font_family(MONO).text_size(10).text_color(C.muted).child(String(list.length)))
         .child(div().flex_1())
-        .when(k === "done", (el) => el.child(mono(10, C.dim, "last 24h")));
+        .when(k === "done", (el) => el.child(mono(10, C.dim, "last hour")));
       const empty = { needs: "Nothing needs you.", working: "Nothing running.", ready: "Nothing to land.", done: "Nothing finished today." }[k];
       return v_flex().id(`col-${k}`).flex_1().min_w(0).min_h(0).gap(8)
         .when(this.focus && k !== "needs", (el) => el.opacity(0.18))
