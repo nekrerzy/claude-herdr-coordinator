@@ -329,6 +329,11 @@ def task_dir(task_id: str) -> Path:
     return HOME / "tasks" / task_id
 
 
+def report_due(task_id: str) -> Path:
+    """Marker: the coordinator gave this worker an instruction and no blocked or final report has answered it."""
+    return task_dir(task_id) / ".report-due"
+
+
 def set_state(task: dict, state: str, note: str = "") -> None:
     if task.get("state") == state and not note:
         return
@@ -694,7 +699,11 @@ def cmd_coordinator(args: argparse.Namespace) -> None:
     guard_not_worker()
     if os.environ.get("COORD_ROLE") == "lead":
         raise CoordError("a stream lead is not the coordinator; do not re-register the coordinator from here")
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    print(json.dumps(register_coordinator(os.environ.get("CLAUDE_CODE_SESSION_ID")), indent=2))
+
+
+def register_coordinator(sid: str | None) -> dict:
+    """Record this session and pane as the coordinator, with the model and effort its transcript shows."""
     with registry_edit() as reg:
         rec = reg["coordinator"]
         if sid and rec.get("session_id") and rec["session_id"] != sid:
@@ -707,7 +716,7 @@ def cmd_coordinator(args: argparse.Namespace) -> None:
         )
         obs = observe_session(sid)
         rec["observed"] = {k: obs[k] for k in ("model", "effort", "advisor")}
-    print(json.dumps(rec, indent=2))
+    return rec
 
 
 def cmd_repo_add(args: argparse.Namespace) -> None:
@@ -1032,8 +1041,9 @@ def start_worker(
             claude_args += ["--add-dir", target]
     if task.get("permission_mode"):
         claude_args += ["--permission-mode", task["permission_mode"]]
-    if (TOOL_DIR / "plugins" / "coord-ui").is_dir():  # guardrails mod, loaded from the toolkit
-        claude_args += ["--plugin-dir", str(TOOL_DIR / "plugins" / "coord-ui")]
+    for plugin in ("coord-ui", "coord-hooks"):  # guardrails mod and session hooks, loaded from the toolkit
+        if (TOOL_DIR / "plugins" / plugin).is_dir():
+            claude_args += ["--plugin-dir", str(TOOL_DIR / "plugins" / plugin)]
     registry_file = HOME / "registry.json"
     claude_args += [
         "--disallowedTools",
@@ -1155,6 +1165,7 @@ def kick(task_id: str, kickoff: str | None = None) -> None:
         status = "prompted"
     except CoordError as exc:
         status = f"prompt_unconfirmed:{getattr(exc, 'code', 'error')}"  # never auto-resend; inspect first
+    report_due(tid).touch()
     with registry_edit() as reg:
         t = reg["tasks"][tid]
         w = t["worker"]
@@ -1471,6 +1482,7 @@ def cmd_prompt(args: argparse.Namespace) -> None:
         "30000",
         timeout=60,
     )
+    report_due(task["id"]).touch()
     with registry_edit() as reg:
         t = reg["tasks"][task["id"]]
         t.setdefault("redirects", []).append({"ts": now_iso(), "text": args.text})
@@ -1549,6 +1561,8 @@ def cmd_report(args: argparse.Namespace) -> None:
             "seq": seq,
         }
         atomic_write(d / "status.json", json.dumps(rec, indent=2) + "\n")
+        if args.state != "running":
+            report_due(tid).unlink(missing_ok=True)
         with open(d / "progress.md", "a") as fh:
             fh.write(f"- {rec['ts']} [{args.state}] {summary}\n")
     print(f"reported {tid} {args.state} (seq {rec['seq']})")
@@ -3136,6 +3150,141 @@ def cmd_board(args: argparse.Namespace) -> None:
         print("\n".join(render_board(board_data(args.stream, args.all), width)))
 
 
+# ------------------------------------------------------------------- hooks
+# Claude Code command hooks (plugins/coord-hooks). They turn rules a long session forgets after a
+# compaction into checks the harness runs: the role reminder, the watcher, the wake-up, the final report.
+
+
+def wake_armed(cursor: Path | None = None) -> bool:
+    """Whether a `coord inbox --wait` holds this consumer's wait lock right now."""
+    try:
+        with locked((cursor or HOME / "inbox.cursor").with_name("inbox.wait.lock"), blocking=False):
+            return False
+    except CoordError:
+        return True
+
+
+def hook_role(event: dict) -> str | None:
+    """COORD_ROLE when the launcher set it; else coordinator if this is the session `coord coordinator` recorded."""
+    role = os.environ.get("COORD_ROLE")
+    if role:
+        return role
+    sid = event.get("session_id")
+    return "coordinator" if sid and sid == (load_registry().get("coordinator") or {}).get("session_id") else None
+
+
+def in_flight_tasks(reg: dict) -> list[str]:
+    return [
+        tid
+        for tid, t in reg["tasks"].items()
+        if t["state"] in IN_FLIGHT_STATES and t.get("worker") and t["worker"].get("status") != "closed"
+    ]
+
+
+WAKE_CMD = "coord inbox --wait --actionable"
+
+
+def coordinator_context(event: dict) -> list[str]:
+    """What a coordinator needs after a start, a resume or a compaction; starts the watcher if it is stopped."""
+    source = event.get("source") or "startup"
+    guide = TOOL_DIR / "prompts" / "coordinator.md"
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ""
+    loaded = bool(project) and Path(project).resolve() == TOOL_DIR.resolve()
+    lines = [
+        f"coord: you are the coordinator ({source}). Your rules: {guide}"
+        + ("." if loaded else " (this session did not start in the toolkit folder, so read that file now).")
+    ]
+    sid = event.get("session_id")
+    if sid and sid != (load_registry().get("coordinator") or {}).get("session_id"):
+        register_coordinator(sid)
+    if watcher_pid():
+        lines.append(f"- watcher: running (pid {watcher_pid()})")
+    elif os.environ.get("HERDR_ENV") == "1":
+        try:
+            cmd_watch(argparse.Namespace(action="start"))
+            lines.append("- watcher: was stopped, started now; reports made while it was down arrive as notifications")
+        except CoordError as exc:
+            lines.append(f"- watcher: STOPPED and could not be started ({exc}); run `coord watch start`")
+    else:
+        lines.append("- watcher: STOPPED (not inside a Herdr pane); relaunch from a Herdr pane with coord-coordinator")
+    reg = load_registry()
+    lines.append(
+        "- wake-up: armed"
+        if wake_armed()
+        else f"- wake-up: NOT armed. Run `{WAKE_CMD}` with Bash run_in_background: true before you end this turn."
+    )
+    agents = agents_or_none()
+    for tid, task in reg["tasks"].items():
+        if task["state"] in TERMINAL_STATES or task["state"] == "planned":
+            continue
+        live = live_state(task, agents)[0] if agents is not None and task.get("worker") else "unknown"
+        action = next_action(reg, task, live, read_report(tid) or {})
+        lines.append(f"- task {tid}: {task['state']}, worker {live} -> {action}")
+    unread, todos = len(unread_inbox(ACTIONABLE_KINDS)), len(open_todos())
+    lines.append(f"- {unread} unread actionable notification(s); {todos} open todo(s) for the user (`coord todo list`)")
+    return lines
+
+
+def worker_context(event: dict) -> list[str]:
+    """After a compaction, point the worker back at its brief and notes; a fresh worker gets the kickoff instead."""
+    tid = os.environ.get("COORD_TASK_ID")
+    if event.get("source") != "compact" or not tid:
+        return []
+    d = task_dir(tid)
+    return [
+        f"coord: you are the worker for task {tid} and your context was just compacted. Your brief is "
+        f"{d / 'brief.md'} (its Worker protocol section still applies) and your notes are {d / 'progress.md'}. "
+        f"Continue from there; when the task is done, write {d / 'result.md'} and run `coord report`."
+    ]
+
+
+def stop_reason(event: dict) -> str | None:
+    """Why this turn should not end yet, or None. Asked once per stop: a second stop in a row always passes."""
+    if event.get("stop_hook_active"):
+        return None
+    role = hook_role(event)
+    tid = os.environ.get("COORD_TASK_ID")
+    if role == "worker" and tid and report_due(tid).exists():
+        return (
+            f"coord: this turn is ending without a report, so the coordinator will not see the outcome of task {tid}. "
+            "If the work is finished, write the result file and run `coord report --state ready_for_review "
+            '--headline "..."`. If you need a decision, run `coord report --state blocked --headline "<the '
+            'question>"`. If it cannot be done, `coord report --state failed --headline "..."`. If a person is '
+            "talking to you in this pane and the task is still open, say so in one line and stop."
+        )
+    if role == "coordinator" and not wake_armed():
+        waiting = in_flight_tasks(load_registry())
+        if waiting:
+            shown = ", ".join(waiting[:5]) + ("..." if len(waiting) > 5 else "")
+            return (
+                f"coord: {len(waiting)} worker(s) are still running ({shown}) and no wake-up is armed, so their "
+                f"reports would go unnoticed. Run `{WAKE_CMD}` with Bash run_in_background: true, then end the turn."
+            )
+    return None
+
+
+def cmd_hook(args: argparse.Namespace) -> None:
+    """Entry point for the Claude Code hooks; never fails a session: any error exits 0 with a note on stderr."""
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        event = json.loads(raw) if raw.strip() else {}
+        if not isinstance(event, dict):
+            event = {}
+        if args.event == "session-start":
+            role = hook_role(event)
+            lines = coordinator_context(event) if role == "coordinator" else worker_context(event) if role else []
+            if lines:
+                print("\n".join(lines))
+            return
+        reason = stop_reason(event)
+    except Exception as exc:  # noqa: BLE001 - a hook must never break the session it runs in
+        print(f"coord hook {args.event}: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return
+    if reason:
+        print(reason, file=sys.stderr)
+        raise SystemExit(2)  # Claude Code: exit 2 from a Stop hook continues the turn with this text
+
+
 # ------------------------------------------------------- install / doctor
 
 LINKED = ("coord", "coord-coordinator")
@@ -3621,6 +3770,12 @@ def build_parser() -> argparse.ArgumentParser:
     tdd = td.add_parser("done", help="(coordinator) mark a todo done")
     tdd.add_argument("n", type=int)
     tdd.set_defaults(fn=cmd_todo_done)
+
+    hk = sub.add_parser(
+        "hook", help="(Claude Code hooks) session context and end-of-turn checks; see plugins/coord-hooks"
+    )
+    hk.add_argument("event", choices=("session-start", "stop"))
+    hk.set_defaults(fn=cmd_hook)
 
     sub.add_parser("resume", help="reconcile state after a restart").set_defaults(fn=cmd_resume)
     sub.add_parser("doctor", help="read-only health check of the setup").set_defaults(fn=cmd_doctor)

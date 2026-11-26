@@ -405,7 +405,8 @@ def test_worker_deny_list_in_launch_command(coord, capsys):
     cmd = json.loads(capsys.readouterr().out)["command"]
     deny = cmd[cmd.index("--disallowedTools") + 1]
     assert "Bash(coord launch *)" in deny and "Bash(herdr *)" in deny and "registry.json" in deny
-    assert cmd[cmd.index("--plugin-dir") + 1] == str(ROOT / "plugins" / "coord-ui")
+    plugins = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--plugin-dir"]
+    assert plugins == [str(ROOT / "plugins" / "coord-ui"), str(ROOT / "plugins" / "coord-hooks")]
 
 
 def test_coordinator_launcher_loads_mod_and_sets_role(tmp_path):
@@ -419,7 +420,8 @@ def test_coordinator_launcher_loads_mod_and_sets_role(tmp_path):
     )
     lines = out.stdout.splitlines()
     assert out.returncode == 0 and lines[0] == "role=coordinator"
-    assert lines[lines.index("--plugin-dir") + 1] == str(ROOT / "plugins" / "coord-ui")
+    plugins = [lines[i + 1] for i, arg in enumerate(lines) if arg == "--plugin-dir"]
+    assert plugins == [str(ROOT / "plugins" / "coord-ui"), str(ROOT / "plugins" / "coord-hooks")]
     assert lines[-1] == "--continue"
 
 
@@ -1702,3 +1704,119 @@ def test_inbox_leaves_out_finished_tasks_and_collapses_to_the_newest_per_task(co
     assert coord.inbox_cursor() == 4
     run(coord, "inbox", "--all")
     assert capsys.readouterr().out.count("\n") == 4  # history keeps every entry
+
+
+# ------------------------------------------------------------------ hooks
+
+
+def hook(coord, monkeypatch, event, payload):
+    """Run `coord hook <event>` with a hook payload on stdin; return its exit code (2 = keep the turn going)."""
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload if isinstance(payload, str) else json.dumps(payload)))
+    try:
+        return coord.main(["hook", event])
+    except SystemExit as exc:
+        return exc.code
+
+
+def test_session_start_hook_restores_the_coordinator_after_a_compaction(coord, monkeypatch, capsys):
+    tid = add_running_task(coord)
+    coord.set_herdr([agent("w1:p9", "working", 1)])
+    monkeypatch.setenv("COORD_ROLE", "coordinator")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(coord.tmp))  # resumed outside the toolkit folder
+    started = []
+    monkeypatch.setattr(coord, "cmd_watch", lambda args: started.append(args.action))
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "session-start", {"session_id": "c-1", "source": "compact"}) == 0
+    out = capsys.readouterr().out
+    assert "you are the coordinator (compact)" in out and "read that file now" in out
+    assert str(ROOT / "prompts" / "coordinator.md") in out
+    assert started == ["start"] and "watcher: was stopped, started now" in out
+    assert "wake-up: NOT armed" in out and "coord inbox --wait --actionable" in out
+    assert f"task {tid}: running, worker working -> wait (watcher will notify)" in out
+    assert "0 unread actionable notification(s); 0 open todo(s)" in out
+    assert coord.load_registry()["coordinator"]["session_id"] == "c-1"  # re-registered without being asked
+
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(ROOT))
+    monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)
+    with coord.locked(coord.HOME / "inbox.wait.lock"):  # a wait is armed
+        assert hook(coord, monkeypatch, "session-start", {"session_id": "c-1", "source": "resume"}) == 0
+    out = capsys.readouterr().out
+    assert "read that file now" not in out and "watcher: running (pid 4242)" in out and "wake-up: armed" in out
+    assert started == ["start"]
+
+
+def test_session_start_hook_knows_the_recorded_coordinator_without_the_launcher(coord, monkeypatch, capsys):
+    monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)
+    with coord.registry_edit() as reg:
+        reg["coordinator"] = {"session_id": "c-1"}
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "session-start", {"session_id": "other", "source": "startup"}) == 0
+    assert capsys.readouterr().out == ""  # any other Claude session on this machine: silent
+    assert hook(coord, monkeypatch, "session-start", {"session_id": "c-1", "source": "resume"}) == 0
+    assert "you are the coordinator (resume)" in capsys.readouterr().out
+
+
+def test_session_start_hook_points_a_compacted_worker_at_its_brief(coord, monkeypatch, capsys):
+    tid = add_running_task(coord)
+    monkeypatch.setenv("COORD_ROLE", "worker")
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "session-start", {"source": "startup"}) == 0
+    assert capsys.readouterr().out == ""  # a fresh worker gets the kickoff prompt instead
+    assert hook(coord, monkeypatch, "session-start", {"source": "compact"}) == 0
+    out = capsys.readouterr().out
+    assert f"worker for task {tid}" in out and str(coord.task_dir(tid) / "brief.md") in out
+
+
+def test_stop_hook_asks_a_worker_for_its_report_once(coord, monkeypatch, capsys):
+    monkeypatch.setattr(coord.time, "sleep", lambda s: None)
+    tid = add_running_task(coord)
+    coord.set_herdr([agent("w1:p9", "idle", 1)])
+    coord.task_dir(tid).mkdir(parents=True, exist_ok=True)
+    run(coord, "prompt", tid, "also handle the empty case")  # an instruction: a report is now due
+    monkeypatch.setenv("COORD_ROLE", "worker")
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "stop", {"stop_hook_active": False}) == 2
+    assert "ending without a report" in capsys.readouterr().err
+    assert hook(coord, monkeypatch, "stop", {"stop_hook_active": True}) == 0  # never twice in a row
+    run(coord, "report", "--state", "running", "--summary", "halfway")
+    assert hook(coord, monkeypatch, "stop", {}) == 2  # progress is not an outcome
+    run(coord, "report", "--state", "ready_for_review", "--headline", "done")
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "stop", {}) == 0 and capsys.readouterr().err == ""
+
+
+def test_stop_hook_keeps_the_coordinator_until_the_wake_up_is_armed(coord, monkeypatch, capsys):
+    tid = add_running_task(coord)
+    monkeypatch.setenv("COORD_ROLE", "coordinator")
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "stop", {}) == 2
+    err = capsys.readouterr().err
+    assert tid in err and "no wake-up is armed" in err and "run_in_background" in err
+    with coord.locked(coord.HOME / "inbox.wait.lock"):
+        assert hook(coord, monkeypatch, "stop", {}) == 0
+    run(coord, "set", tid, "ready_for_review")  # nothing in flight: nothing to wait for
+    assert hook(coord, monkeypatch, "stop", {}) == 0
+
+
+def test_hooks_never_fail_a_session(coord, monkeypatch, capsys):
+    monkeypatch.setenv("COORD_ROLE", "coordinator")
+    assert hook(coord, monkeypatch, "stop", "not json") == 0
+    assert "skipped" in capsys.readouterr().err
+    monkeypatch.delenv("COORD_ROLE")
+    assert hook(coord, monkeypatch, "stop", "") == 0 and hook(coord, monkeypatch, "session-start", "[]") == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_coord_hooks_plugin_layout():
+    plugin = ROOT / "plugins" / "coord-hooks"
+    assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "coord-hooks"
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"]
+    assert hooks["SessionStart"][0]["matcher"] == "startup|resume|compact"
+    for event, arg in (("SessionStart", "session-start"), ("Stop", "stop")):
+        command = hooks[event][0]["hooks"][0]["command"]
+        assert command.endswith(f'/../../bin/coord" hook {arg}') and "${CLAUDE_PLUGIN_ROOT}" in command
+    assert (plugin / ".." / ".." / "bin" / "coord").resolve() == (ROOT / "bin" / "coord").resolve()

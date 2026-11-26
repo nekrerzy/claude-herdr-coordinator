@@ -1,0 +1,6 @@
+{
+  "name": "coord-hooks",
+  "version": "0.1.0",
+  "author": { "name": "Fernando Navarro" },
+  "description": "coord session hooks: role, watcher and wake-up context at start, resume and after a compaction; an end-of-turn check for a missing worker report or an unarmed coordinator wake-up"
+}
