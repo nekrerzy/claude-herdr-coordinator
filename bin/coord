@@ -2077,14 +2077,24 @@ def kind_matches(entry: dict, kinds: tuple[str, ...] | None) -> bool:
     return kinds is None or entry.get("kind") in kinds or entry.get("kind") not in INBOX_KINDS
 
 
-def unread_inbox(kinds: tuple[str, ...] | None = None, cursor: Path | None = None, owner: Any = None) -> list[dict]:
-    """Unread entries for one consumer; `owner(entry)` limits them to that consumer's tasks."""
+def unread_inbox(
+    kinds: tuple[str, ...] | None = None, cursor: Path | None = None, owner: Any = None, *, settled: bool = False
+) -> list[dict]:
+    """Unread entries for one consumer; `owner(entry)` limits them to that consumer's tasks.
+
+    Entries of a task that is already validated or cancelled need no action, so they are left out
+    unless `settled` is true (they stay in inbox.jsonl; `coord inbox --all` shows them).
+    """
     cur = inbox_cursor(cursor)
-    return [
+    entries = [
         e
         for e in read_jsonl(HOME / "inbox.jsonl")
         if e.get("id", 0) > cur and kind_matches(e, kinds) and (owner is None or owner(e))
     ]
+    if entries and not settled:
+        tasks = load_registry()["tasks"]
+        entries = [e for e in entries if tasks.get(e.get("task"), {}).get("state") not in TERMINAL_STATES]
+    return entries
 
 
 def kinds_arg(value: str) -> tuple[str, ...]:
@@ -2170,18 +2180,30 @@ def cmd_inbox(args: argparse.Namespace) -> None:
     if not entries:
         print("no unread notifications")
         return
-    for e in entries:
+    earlier: dict[str, int] = {}
+    if not args.all:  # unread: one line per task, its newest entry (the older ones are superseded)
+        newest_of = {e.get("task"): e["id"] for e in entries}
+        for e in entries:
+            earlier[e.get("task")] = earlier.get(e.get("task"), -1) + 1
+        printed = [e for e in entries if newest_of[e.get("task")] == e["id"]]
+    else:
+        printed = entries
+    for e in printed:
         unknown = "" if e.get("kind") in INBOX_KINDS else " (unknown kind)"
-        print(f"#{e['id']} {e['ts'][11:19]} [{e['task']}] {e['kind']}{unknown}: {e.get('text', '')}")
+        more = f" (+{earlier[e.get('task')]} earlier)" if earlier.get(e.get("task")) else ""
+        print(f"#{e['id']} {e['ts'][11:19]} [{e['task']}] {e['kind']}{unknown}: {e.get('text', '')}{more}")
     if args.all or args.peek:
         return
     newest = max(e["id"] for e in entries)
     shown = {e["id"] for e in entries}
+    older = [e for e in unread_inbox(None, cursor, settled=True) if e.get("id", 0) < newest and e["id"] not in shown]
     skipped = sum(1 for e in unread_inbox(None, cursor) if e.get("id", 0) < newest and e.get("id") not in shown)
     atomic_write(cursor, str(newest))
     if skipped:
         other = "other kinds" if owner is None else "other kinds or consumers"
         print(f"(+{skipped} entries of {other} marked read; `coord inbox --all` shows them)")
+    if len(older) > skipped:
+        print(f"(+{len(older) - skipped} entries of validated or cancelled tasks marked read)")
 
 
 # ----------------------------------------------------------------- streams
@@ -3532,7 +3554,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"same as --kinds {','.join(ACTIONABLE_KINDS)}",
     )
     ib.add_argument("--timeout", type=int, default=0, help="seconds (0 = forever)")
-    ib.add_argument("--batch", type=float, default=3.0, help="seconds to collect a burst")
+    ib.add_argument("--batch", type=float, default=30.0, help="seconds to collect a burst after the first entry")
     ib.add_argument("--peek", action="store_true", help="do not mark as read")
     ib.add_argument("--all", action="store_true")
     ib.add_argument("--limit", type=int, default=30)

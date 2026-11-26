@@ -1676,3 +1676,29 @@ def test_cap_names_the_finished_idle_workers_and_ignores_closed_ones(coord, monk
         coord.check_capacity(reg, reg["tasks"]["next"], agents, policy, False)
     reg["tasks"][tid]["worker"]["status"] = "closed"
     coord.check_capacity(reg, reg["tasks"]["next"], agents, policy, False)
+
+
+# ------------------------------------------------------------ inbox noise
+
+
+def test_inbox_leaves_out_finished_tasks_and_collapses_to_the_newest_per_task(coord, capsys):
+    done = add_running_task(coord, "done", pane="w1:p1")
+    run(coord, "task", "add", "--id", "open", "--title", "open", "--repo", "r", "--readonly")
+    w = coord.Watcher()
+    w.notify(done, "k1", "ready_for_review", "old news")
+    w.notify("open", "k2", "idle_no_report", "turn ended")
+    w.notify("open", "k3", "blocked_dialog", "at a dialog")
+    w.notify("open", "k4", "ready_for_review", "done; tests green")
+    run(coord, "set", done, "validated", "--evidence", "PASS", "--keep-open")
+    assert [e["id"] for e in coord.unread_inbox(coord.ACTIONABLE_KINDS)] == [2, 3, 4]
+    assert [e["id"] for e in coord.unread_inbox(settled=True)] == [1, 2, 3, 4]
+    capsys.readouterr()
+    run(coord, "status")
+    assert "unread notifications: 3 (3 actionable)" in capsys.readouterr().out
+    run(coord, "inbox", "--wait", "--actionable", "--batch", "0")
+    out = capsys.readouterr().out
+    assert out.count("[open]") == 1 and "ready_for_review: done; tests green (+2 earlier)" in out
+    assert "[done]" not in out and "+1 entries of validated or cancelled tasks marked read" in out
+    assert coord.inbox_cursor() == 4
+    run(coord, "inbox", "--all")
+    assert capsys.readouterr().out.count("\n") == 4  # history keeps every entry
