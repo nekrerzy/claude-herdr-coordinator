@@ -1717,36 +1717,42 @@ def cmd_archive(args: argparse.Namespace) -> None:
     """
     guard_not_worker()
     path = HOME / "registry-archive.json"
-    with registry_edit() as reg:
-        archive = load_archive()
-        before = len(json.dumps(reg))
-        if args.restore:
+    # A task is always written to its destination before it leaves its source, so a crash in between leaves it
+    # in both files (the registry copy wins) and never in neither.
+    if args.restore:
+        with registry_edit() as reg:
+            archive = load_archive()
             ids = list(archive["tasks"]) if args.restore == ["all"] else args.restore
             unknown = [i for i in ids if i not in archive["tasks"]]
             if unknown:
                 raise CoordError(f"not in the archive: {', '.join(unknown)}")
             for tid in ids:
-                reg["tasks"].setdefault(tid, archive["tasks"][tid])  # the registry copy wins if both exist
-                del archive["tasks"][tid]
+                reg["tasks"].setdefault(tid, archive["tasks"][tid])
             reg["tasks"] = dict(sorted(reg["tasks"].items(), key=lambda kv: kv[1].get("seq", 0)))
-            print(f"restored {len(ids)} task(s): {', '.join(ids) or '-'}")
-        else:
-            ids = archivable(reg, args.days)
-            if args.dry_run or not ids:
-                print(f"{len(ids)} task(s) can be archived (settled for {args.days:g}+ days): {', '.join(ids) or '-'}")
-                return
+        with locked(HOME / "registry.lock"):  # the registry now holds them: drop them from the archive
+            archive = load_archive()
             for tid in ids:
-                archive["tasks"][tid] = reg["tasks"][tid]
-            atomic_write(path, json.dumps(archive, indent=2) + "\n")  # written before the registry drops them
-            for tid in ids:
-                del reg["tasks"][tid]
-            after = len(json.dumps(reg))
-            print(
-                f"archived {len(ids)} task(s) to {path}; registry {before // 1024} KB -> {after // 1024} KB. "
-                "`coord archive --restore <task>|all` brings them back."
-            )
+                archive["tasks"].pop(tid, None)
+            atomic_write(path, json.dumps(archive, indent=2) + "\n")
+        print(f"restored {len(ids)} task(s): {', '.join(ids) or '-'}")
+        return
+    with registry_edit() as reg:
+        ids = archivable(reg, args.days)
+        if args.dry_run or not ids:
+            print(f"{len(ids)} task(s) can be archived (settled for {args.days:g}+ days): {', '.join(ids) or '-'}")
             return
+        before = len(json.dumps(reg))
+        archive = load_archive()
+        for tid in ids:
+            archive["tasks"][tid] = reg["tasks"][tid]
         atomic_write(path, json.dumps(archive, indent=2) + "\n")
+        for tid in ids:
+            del reg["tasks"][tid]
+        after = len(json.dumps(reg))
+    print(
+        f"archived {len(ids)} task(s) to {path}; registry {before // 1024} KB -> {after // 1024} KB. "
+        "`coord archive --restore <task>|all` brings them back."
+    )
 
 
 # ----------------------------------------------------------------- watcher
@@ -2031,7 +2037,8 @@ def unread_inbox(
     entries = [e for e in read_jsonl(HOME / "inbox.jsonl") if e.get("id", 0) > cur and kind_matches(e, kinds)]
     if entries and not settled:
         tasks = load_registry()["tasks"]
-        entries = [e for e in entries if tasks.get(e.get("task"), {}).get("state") not in TERMINAL_STATES]
+        done = {tid for tid, t in tasks.items() if t["state"] in TERMINAL_STATES} | set(load_archive()["tasks"])
+        entries = [e for e in entries if e.get("task") not in done]
     return entries
 
 

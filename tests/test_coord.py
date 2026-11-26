@@ -1334,6 +1334,8 @@ def test_archive_moves_settled_tasks_and_restore_brings_them_back(coord, capsys)
     assert "archived 1 task(s)" in capsys.readouterr().out
     assert set(coord.load_registry()["tasks"]) == set(before["tasks"]) - {"old"}
     assert coord.load_archive()["tasks"]["old"] == before["tasks"]["old"]
+    coord.Watcher().notify("old", "k1", "ready_for_review", "long settled")
+    assert coord.unread_inbox() == []  # an archived task's old notification does not come back as unread
     assert coord.main(["show", "old"]) == 1
     assert "coord archive --restore old" in capsys.readouterr().err
     assert coord.main(["task", "add", "--id", "old", "--title", "again", "--repo", "r"]) == 1
@@ -1342,6 +1344,9 @@ def test_archive_moves_settled_tasks_and_restore_brings_them_back(coord, capsys)
     assert coord.main(["archive", "--restore", "nope"]) == 1
     run(coord, "archive", "--restore", "all")
     assert coord.load_registry() == before and coord.load_archive()["tasks"] == {}  # rollback is exact
+    coord.atomic_write(coord.HOME / "registry-archive.json", json.dumps({"version": 1, "tasks": {"old": {"stale": 1}}}))
+    run(coord, "archive", "--restore", "old")  # in both files after an interrupted run: the registry copy wins
+    assert coord.load_registry() == before and coord.load_archive()["tasks"] == {}
     run(coord, "show", "old", "--brief")
 
 
