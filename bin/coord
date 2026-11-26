@@ -564,14 +564,6 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
     tid = task["id"]
     d = task_dir(tid)
     lines = [f"# Task {tid}: {task['title']}", ""]
-    if task.get("initiative"):
-        init = reg["initiatives"].get(task["initiative"], {})
-        lines += [f"Initiative: {task['initiative']} — {init.get('title', '')}"]
-        if init.get("interfaces"):
-            lines += ["Interface expectations:"] + [f"- {i}" for i in init["interfaces"]]
-        if init.get("order"):
-            lines += [f"Integration order: {' -> '.join(init['order'])}"]
-        lines.append("")
     lines += [
         f"Assigned: {task['model']} at {task['effort']} effort ({task['model_source']})",
         "",
@@ -761,34 +753,6 @@ def cmd_repo_list(args: argparse.Namespace) -> None:
         print(f"{r['name']:<12} {r['kind']:<9} {r['path']}  shared={len(r['shared_paths'])}")
 
 
-def cmd_initiative_add(args: argparse.Namespace) -> None:
-    guard_not_worker()
-    check_id("initiative", args.id)
-    with registry_edit() as reg:
-        for r in args.repos or []:
-            if r not in reg["repos"]:
-                raise CoordError(f"unknown repo {r!r}")
-        init = reg["initiatives"].setdefault(args.id, {"id": args.id, "created": now_iso(), "decisions": []})
-        init.update(
-            title=args.title,
-            goal=args.goal or init.get("goal", ""),
-            repos=args.repos or init.get("repos", []),
-            order=args.order.split(",") if args.order else init.get("order", []),
-            interfaces=args.interface or init.get("interfaces", []),
-        )
-    print(f"initiative {args.id}: {args.title}")
-
-
-def cmd_decide(args: argparse.Namespace) -> None:
-    guard_not_worker()
-    with registry_edit() as reg:
-        if args.initiative not in reg["initiatives"]:
-            raise CoordError(f"unknown initiative {args.initiative!r}")
-        reg["initiatives"][args.initiative]["decisions"].append({"ts": now_iso(), "text": args.text})
-    log_event("decision", None, args.text, initiative=args.initiative)
-    print("recorded")
-
-
 def cmd_task_add(args: argparse.Namespace) -> None:
     guard_not_worker()
     policy = load_policy()
@@ -806,8 +770,6 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             repos.append({"repo": name, "mode": mode})
         for dep in args.depends_on or []:
             get_task(reg, dep)
-        if args.initiative and args.initiative not in reg["initiatives"]:
-            raise CoordError(f"unknown initiative {args.initiative!r}")
         if args.stream:
             load_stream(args.stream)
         if args.id:
@@ -826,7 +788,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "id": tid,
             "seq": seq,
             "title": args.title,
-            "initiative": args.initiative,
+            "initiative": None,  # kept in the record: older versions of coord read it
             "stream": args.stream,
             "objective": args.objective,
             "ownership": args.ownership,
@@ -3545,27 +3507,11 @@ def build_parser() -> argparse.ArgumentParser:
     ra.set_defaults(fn=cmd_repo_add)
     r.add_parser("list").set_defaults(fn=cmd_repo_list)
 
-    i = sub.add_parser("initiative").add_subparsers(dest="action", required=True)
-    ia = i.add_parser("add")
-    ia.add_argument("id")
-    ia.add_argument("--title", required=True)
-    ia.add_argument("--goal")
-    ia.add_argument("--repos", nargs="+")
-    ia.add_argument("--order", help="integration order, comma separated repos")
-    ia.add_argument("--interface", action="append", help="interface expectation")
-    ia.set_defaults(fn=cmd_initiative_add)
-
-    dc = sub.add_parser("decide", help="record a decision on an initiative")
-    dc.add_argument("initiative")
-    dc.add_argument("text")
-    dc.set_defaults(fn=cmd_decide)
-
     t = sub.add_parser("task").add_subparsers(dest="action", required=True)
     ta = t.add_parser("add")
     ta.add_argument("--title", required=True)
     ta.add_argument("--id", help="explicit stable id (idempotent re-add)")
     ta.add_argument("--repo", action="append", required=True, help="NAME[:edit|read]")
-    ta.add_argument("--initiative")
     ta.add_argument("--stream", help="workstream this task belongs to (see `coord stream`)")
     ta.add_argument("--tier", default="routine")
     ta.add_argument("--model")

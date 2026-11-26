@@ -375,7 +375,6 @@ def test_ids_cannot_escape_coord_home(coord):
     run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
     assert coord.main(["task", "add", "--title", "a", "--repo", "r", "--id", "../../escaped"]) == 1
     assert coord.main(["repo", "add", "../x", str(coord.tmp / "repo")]) == 1
-    assert coord.main(["initiative", "add", "a/b", "--title", "t"]) == 1
     assert not (coord.HOME.parent.parent / "escaped").exists()
 
 

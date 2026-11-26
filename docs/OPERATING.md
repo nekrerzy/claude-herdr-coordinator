@@ -21,11 +21,10 @@ Always resume the coordinator with `coord-coordinator --resume <id>`. A session 
 coord repo add api ~/src/api                             # lockfiles become shared paths; CLAUDE.md/AGENTS.md recorded
 coord repo add mono ~/src/mono --kind monorepo --shared packages/contracts
 coord repo add infra ~/src/infra --instructions $COORD_HOME/repo-notes/infra.md   # personal repo notes
-coord initiative add rename --title "..." --repos api web --order api,web --interface "GET /u returns display_name"
 coord task add --title "..." --repo mono --paths packages/a --objective "..." \
   --accept "..." --validate "pytest packages/a"          # routine tier by default
 coord task add ... --ownership "minimal diff; the user owns this code"   # optional brief line (or "you own this module; restructure as needed")
-coord task add --title "..." --repo api --tier complex --initiative rename ...
+coord task add --title "..." --repo api --tier complex ...
 coord task add --title "..." --repo web --repo api:read --depends-on t003 ...
 coord task add --title "survey X" --repo api --readonly  # research; shares the checkout
 coord launch <task> [--dry-run]                           # worktree + pane + worker + kickoff
