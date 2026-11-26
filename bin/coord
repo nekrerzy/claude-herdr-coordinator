@@ -2059,7 +2059,14 @@ def cmd_inbox(args: argparse.Namespace) -> None:
         with locked(cursor.with_name("inbox.wait.lock"), blocking=False):
             deadline = time.time() + args.timeout if args.timeout else None
             last_check = 0.0
-            while not (entries := unread_inbox(kinds, cursor)):
+            seen: list[int] | None = None
+            while True:
+                # The registry is read only when the unread set changed, not on every one-second pass.
+                ids = [e.get("id", 0) for e in unread_inbox(kinds, cursor, settled=True)]
+                if ids != seen:
+                    seen = ids
+                    if unread_inbox(kinds, cursor):
+                        break
                 if deadline and time.time() > deadline:
                     print("no notifications (timeout)")
                     return

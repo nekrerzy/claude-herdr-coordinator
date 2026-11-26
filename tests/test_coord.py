@@ -1359,3 +1359,20 @@ def test_stream_record_with_a_lead_field_and_the_old_wake_flag_still_work(coord,
     assert "map  repos=r" in capsys.readouterr().out
     run(coord, "inbox", "--actionable", "--exclude-led")  # the flag older prompts pass is accepted and ignored
     assert "no unread notifications" in capsys.readouterr().out
+
+
+def test_inbox_wait_reads_the_registry_only_when_the_unread_set_changes(coord, capsys, monkeypatch):
+    done = add_running_task(coord, "done", pane="w1:p1")
+    coord.Watcher().notify(done, "k1", "ready_for_review", "old news")
+    run(coord, "set", done, "validated", "--evidence", "PASS", "--keep-open")
+    monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)
+    loads, real = [], coord.load_registry
+    monkeypatch.setattr(coord, "load_registry", lambda: loads.append(1) or real())
+    ticks = iter(range(100))
+    monkeypatch.setattr(coord.time, "sleep", lambda s: next(ticks))
+    clock = iter(range(0, 1000, 1))
+    monkeypatch.setattr(coord.time, "time", lambda: next(clock))
+    capsys.readouterr()
+    run(coord, "inbox", "--wait", "--actionable", "--timeout", "20", "--batch", "0")
+    assert "no notifications (timeout)" in capsys.readouterr().out
+    assert len(loads) == 1  # one settled entry stays unread for many passes; the registry was read once
