@@ -45,6 +45,12 @@ PREREQS = {  # name: (version command, minimum version (oldest verified), purpos
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 KNOWN_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-haiku-5-5")
+MODEL_ALIASES = {  # stored as the full id, so `coord verify` compares like with like
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "fable": "claude-fable-5-2",
+    "haiku": "claude-haiku-5-5",
+}
 TASK_STATES = ("planned", "running", "blocked", "ready_for_review", "validated", "failed", "cancelled")
 TERMINAL_STATES = ("validated", "cancelled")
 ACTIVE_STATES = ("running", "blocked", "ready_for_review")
@@ -231,17 +237,28 @@ def worktree_root(policy: dict) -> Path:
     return Path(os.environ.get("COORD_WORKTREE_ROOT") or policy.get("worktree_root") or HOME / "worktrees").expanduser()
 
 
+def normalize_model(model: str) -> str:
+    """The full model id for an alias (`opus`) or an id written without `claude-` (`opus-5-5`)."""
+    if model in MODEL_ALIASES:
+        return MODEL_ALIASES[model]
+    return f"claude-{model}" if f"claude-{model}" in KNOWN_MODELS else model
+
+
 def resolve_model(policy: dict, tier: str, model: str | None, effort: str | None) -> dict:
     """Resolve tier defaults plus explicit overrides; reject unsupported values."""
     if tier not in policy["tiers"]:
-        raise CoordError(f"unknown tier {tier!r}; choose from {sorted(policy['tiers'])}")
+        tiers = ", ".join(f"{k} ({v['model']} / {v['effort']})" for k, v in sorted(policy["tiers"].items()))
+        raise CoordError(f"unknown tier {tier!r}; tiers: {tiers}")
     base = policy["tiers"][tier]
-    chosen_model = model or base["model"]
+    chosen_model = normalize_model(model or base["model"])
     chosen_effort = effort or base["effort"]
     if chosen_effort not in EFFORTS:
-        raise CoordError(f"unsupported effort {chosen_effort!r}; choose from {EFFORTS}")
-    if chosen_model not in KNOWN_MODELS and chosen_model not in ("opus", "sonnet", "haiku", "fable"):
-        raise CoordError(f"unknown model {chosen_model!r}; known: {KNOWN_MODELS}")
+        raise CoordError(f"unsupported effort {chosen_effort!r}; choose from {', '.join(EFFORTS)}")
+    if chosen_model not in KNOWN_MODELS:
+        raise CoordError(
+            f"unknown model {model or base['model']!r}; known: {', '.join(KNOWN_MODELS)} "
+            f"(aliases: {', '.join(MODEL_ALIASES)}; the `claude-` prefix is optional)"
+        )
     return {
         "tier": tier,
         "model": chosen_model,
@@ -3086,8 +3103,7 @@ def check_policy(policy: dict) -> list[tuple[str, str, str]]:
     roles = {"coordinator": policy.get("coordinator") or {}, **{f"tier {k}": v for k, v in policy["tiers"].items()}}
     for role, sel in roles.items():
         model, effort = sel.get("model"), sel.get("effort")
-        known = model in KNOWN_MODELS or model in ("opus", "sonnet", "haiku", "fable")
-        ok = known and effort in EFFORTS
+        ok = normalize_model(model or "") in KNOWN_MODELS and effort in EFFORTS
         out.append(
             (
                 "ok" if ok else "FAIL",

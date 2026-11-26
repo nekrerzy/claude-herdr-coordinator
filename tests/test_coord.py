@@ -171,6 +171,24 @@ def test_resolve_model_rejects_unsupported(coord):
         coord.resolve_model(policy, "routine", "gpt-5", None)
 
 
+def test_model_aliases_resolve_to_full_ids_and_errors_name_the_choices(coord):
+    policy = coord.load_policy()
+    for given, full in (
+        ("opus-5-5", "claude-opus-5-5"),
+        ("opus", "claude-opus-5-5"),
+        ("fable", "claude-fable-5-2"),
+        ("sonnet-5-5", "claude-sonnet-5-5"),
+        ("claude-haiku-5-5", "claude-haiku-5-5"),
+    ):
+        assert coord.resolve_model(policy, "routine", given, None)["model"] == full
+    with pytest.raises(coord.CoordError, match="aliases: opus, sonnet, fable, haiku"):
+        coord.resolve_model(policy, "routine", "opus-9", None)
+    with pytest.raises(
+        coord.CoordError, match=r"complex \(claude-opus-5-5 / high\).*routine \(claude-sonnet-5-5 / medium\)"
+    ):
+        coord.resolve_model(policy, "standard", None, None)
+
+
 def test_report_notifies_once_and_survives_watcher_restart(coord, monkeypatch):
     tid = add_running_task(coord)
     coord.set_herdr([agent("w1:p9", "working", 1)])
