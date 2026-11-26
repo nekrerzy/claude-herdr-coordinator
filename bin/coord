@@ -2742,15 +2742,26 @@ def cmd_todo_list(args: argparse.Namespace) -> None:
 
 
 def cmd_todo_done(args: argparse.Namespace) -> None:
+    """Mark todos done: by number (several at once), or every open item of one task."""
     guard_not_worker()
+    if not args.n and not args.task:
+        raise CoordError("give todo numbers (`coord todo done 4 7 9`) or --task <id> for every open item of a task")
+    tid = get_task(load_registry(), args.task)["id"] if args.task else None
     with locked(HOME / "todo.lock"):
-        item = next((t for t in load_todos() if t["id"] == args.n), None)
-        if not item:
-            raise CoordError(f"no todo #{args.n}")
-        if item["done"]:
-            raise CoordError(f"todo #{args.n} already done at {item['done']}")
-        append_line(HOME / "todo.jsonl", {"op": "done", "id": args.n, "ts": now_iso()})
-    print(f"todo #{args.n} done: {item['text']}")
+        items = {t["id"]: t for t in load_todos()}
+        numbers = list(dict.fromkeys(args.n)) + [
+            n for n, t in items.items() if tid and t["task"] == tid and not t["done"]
+        ]
+        for n in dict.fromkeys(numbers):  # check all first: nothing is marked if one number is wrong
+            if n not in items:
+                raise CoordError(f"no todo #{n}")
+            if items[n]["done"]:
+                raise CoordError(f"todo #{n} already done at {items[n]['done']}")
+        for n in dict.fromkeys(numbers):
+            append_line(HOME / "todo.jsonl", {"op": "done", "id": n, "ts": now_iso()})
+            print(f"todo #{n} done: {items[n]['text']}")
+    if tid and not numbers:
+        print(f"{tid}: no open todos")
 
 
 def cmd_resume(args: argparse.Namespace) -> None:
@@ -3804,8 +3815,9 @@ def build_parser() -> argparse.ArgumentParser:
     tdl.add_argument("--json", action="store_true")
     tdl.add_argument("--stream", help="only this workstream's items")
     tdl.set_defaults(fn=cmd_todo_list)
-    tdd = td.add_parser("done", help="(coordinator) mark a todo done")
-    tdd.add_argument("n", type=int)
+    tdd = td.add_parser("done", help="(coordinator) mark todos done: numbers, or --task for all of a task's")
+    tdd.add_argument("n", type=int, nargs="*", help="todo number(s)")
+    tdd.add_argument("--task", help="every open todo of this task")
     tdd.set_defaults(fn=cmd_todo_done)
 
     hk = sub.add_parser(

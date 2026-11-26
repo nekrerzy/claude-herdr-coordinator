@@ -1857,3 +1857,22 @@ def test_doctor_warns_when_the_task_folder_is_not_trusted(coord, capsys):
     assert coord.folder_trusted(tasks) is True  # trust of a folder above covers it
     coord.main(["doctor"])
     assert "task folder trust" not in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ todos
+
+
+def test_todo_done_takes_several_numbers_or_a_task(coord, capsys):
+    tid = add_running_task(coord)
+    for text in ("push the branch", "rotate the key", "answer Q1", "merge PR 3"):
+        run(coord, "todo", "add", "--task", tid, "--text", text)
+    run(coord, "todo", "done", "1", "3")
+    assert [t["id"] for t in coord.open_todos()] == [2, 4]
+    assert coord.main(["todo", "done", "2", "9"]) == 1  # one wrong number: nothing is marked
+    assert "no todo #9" in capsys.readouterr().err and [t["id"] for t in coord.open_todos()] == [2, 4]
+    assert coord.main(["todo", "done"]) == 1
+    run(coord, "todo", "done", "--task", tid)
+    assert coord.open_todos() == []
+    capsys.readouterr()
+    run(coord, "todo", "done", "--task", tid)
+    assert "no open todos" in capsys.readouterr().out
