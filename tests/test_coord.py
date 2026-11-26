@@ -774,6 +774,16 @@ def test_ownership_line_in_brief(coord):
     assert "## Ownership" not in briefs["t002-y"]
 
 
+def test_brief_does_not_repeat_the_title_as_objective(coord):
+    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
+    run(coord, "task", "add", "--title", "Fix the parser", "--repo", "r")
+    run(coord, "task", "add", "--title", "y", "--repo", "r", "--objective", "Make empty input return []")
+    reg = coord.load_registry()
+    briefs = [coord.render_brief(reg, t, coord.plan_repos(reg, t, {})) for t in reg["tasks"].values()]
+    assert briefs[0].count("Fix the parser") == 1 and "## Objective" not in briefs[0]
+    assert "## Objective\nMake empty input return []\n" in briefs[1]
+
+
 # ---------------------------------------------------------------- workstreams
 
 

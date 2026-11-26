@@ -576,10 +576,9 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
     lines += [
         f"Assigned: {task['model']} at {task['effort']} effort ({task['model_source']})",
         "",
-        "## Objective",
-        task.get("objective") or task["title"],
-        "",
     ]
+    if task.get("objective"):  # without one, the title above is the objective and the detail is in the brief file
+        lines += ["## Objective", task["objective"], ""]
     if task.get("ownership"):
         lines += ["## Ownership", task["ownership"], ""]
     if task.get("acceptance"):
