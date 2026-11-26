@@ -980,7 +980,6 @@ def start_worker(
     task_id: str,
     *,
     resume: str | None = None,
-    fork_from: str | None = None,
     kickoff: str | None = None,
     dry_run: bool = False,
 ) -> None:
@@ -1002,9 +1001,7 @@ def start_worker(
     session_id = resume or str(uuid.uuid4())
     agent_name = f"{policy['agent_prefix']}{task['seq']:03d}-{slugify(task['title'], 24)}"[:32]
     claude_args = ["--model", task["model"], "--effort", task["effort"], "--name", tid, "--add-dir", str(d)]
-    if fork_from:
-        claude_args += ["--resume", fork_from, "--fork-session"]
-    elif resume and transcript_path(resume):
+    if resume and transcript_path(resume):
         claude_args += ["--resume", resume]
     else:  # fresh, or a session that never produced a transcript (e.g. stopped at a startup dialog)
         claude_args += ["--session-id", session_id]
@@ -1061,8 +1058,7 @@ def start_worker(
         "agent_name": agent_name,
         "pane_id": pane,
         "tab_id": tab,
-        "session_id": None if fork_from else session_id,
-        "fork_from": fork_from,
+        "session_id": session_id,
         "resumed_from": resume,
         "cwd": cwd,
         "model": task["model"],
@@ -1205,7 +1201,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
             raise CoordError(f"{tid} depends on unvalidated {unmet} (use --ignore-deps to override)")
         if not args.dry_run:
             check_capacity(reg, task, agents, policy, args.allow_overlap)
-        start_worker(tid, fork_from=args.fork_from, dry_run=args.dry_run)
+        start_worker(tid, dry_run=args.dry_run)
 
 
 def check_capacity(reg: dict, task: dict, agents: dict, policy: dict, allow_overlap: bool) -> None:
@@ -3546,7 +3542,6 @@ def build_parser() -> argparse.ArgumentParser:
     la = sub.add_parser("launch", help="start a worker for a planned task")
     la.add_argument("task")
     la.add_argument("--dry-run", action="store_true", help="print command/env/worktrees; no side effects")
-    la.add_argument("--fork-from", help="fork this Claude session id instead of starting fresh")
     la.add_argument("--ignore-deps", action="store_true")
     la.add_argument("--allow-overlap", action="store_true")
     la.set_defaults(fn=cmd_launch)

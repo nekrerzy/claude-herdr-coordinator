@@ -29,7 +29,6 @@ The brief is everything the worker knows. Write it for a capable engineer who ha
 
 Put long briefs in a file (`--brief-file`). `coord` adds the repo's instruction files and the worker protocol. `--readonly` research tasks share the checkout. In a monorepo give parallel tasks disjoint `--paths`; lockfiles, generated files and contracts belong to one task at a time.
 Cross-repo work: one task per repo (each gets its own worktree, branch and base commit), all in one stream; put the integration order and the contract each side must meet in every brief, and record decisions in the stream ledger.
-Use `coord launch --fork-from <session>` only when the inherited context is truly useful; a fresh worker is the default.
 
 ## Model and effort (starting policy; adjust per task)
 | Tier | Use for | Model / effort |
