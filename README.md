@@ -130,17 +130,6 @@ coord stream close map           # stop it; the session is kept for the next ope
 
 Before the first lead, write `$COORD_HOME/lead-rules.md`: your standing rules, which every lead reads at start (a lead stops if the file is missing). The first `open` of each stream stops at the folder-trust dialog for `$COORD_HOME/streams/<name>/`: answer it in the `lead-<name>` tab, then run `coord stream open <name>` again. Leads load `plugins/coord-lead` (the `lead-protocol` skill and a `Stop` hook writing `answers.jsonl`); `coord stream open` passes the plugin again on every resume. With Herdr 0.9.1, coord types into a lead's pane only the kickoff, because that version can misread a dialog in a named session as idle. See `docs/OPERATING.md` (Stream leads).
 
-## Board
-
-`coord board` is a read-only kanban you keep open in a Herdr pane: **Needs you** (open todos, one card per task or stream; blocked tasks; failed tasks; leads whose startup is blocked), **Working**, **Review**, **Done** (validated in the last 24h), **Idle** (live leads with no running task, and idle or exited workers, marked `? idle_no_report` / `✗ exited`: not success). Each card shows stream, task or `lead-<stream>`, headline, model/effort, last seen and context %.
-
-```bash
-coord board [--stream S] [--all] [--once]   # --all: Done older than 24h too and no 8-card column cap; --once: print one frame and exit
-coord board --pane                          # open it in a non-focused Herdr tab labelled `board` (once)
-```
-
-Keys: `q` quit, `s` cycle the stream filter, `a` toggle all/24h Done, `r` redraw, arrows scroll. It redraws when `registry.json`, `inbox.jsonl`, `todo.jsonl` or a `stream.json` changes, and at least every 15s. Below 100 columns the columns stack; without a TTY it prints one plain frame. It never changes state, sends prompts or answers dialogs.
-
 ## Claude Code settings it relies on
 
 Required:
