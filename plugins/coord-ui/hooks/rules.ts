@@ -26,11 +26,6 @@ export const RULES: readonly Rule[] = [
     commands: ['git'],
     sub: [['push']],
   },
-  {
-    id: 'gh',
-    reason: 'gh only works from the user\'s laptop. Hand them the command.',
-    commands: ['gh'],
-  },
   { id: 'az', reason: LIVE, commands: ['az'] },
   {
     id: 'terraform',

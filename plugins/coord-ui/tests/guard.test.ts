@@ -45,10 +45,6 @@ const BLOCKED: [string, string][] = [
   ['if true; then git push; fi', 'git-push'],
   ['{ git push; }', 'git-push'],
   ['ls\ngit push', 'git-push'],
-  ['echo `gh auth status`', 'gh'],
-  ['nohup gh run list &', 'gh'],
-  ['gh pr create --fill', 'gh'],
-  ['ls | gh api /user', 'gh'],
   ['az account show', 'az'],
   ['terraform apply -auto-approve', 'terraform'],
   ['terraform -chdir=infra destroy', 'terraform'],
@@ -84,6 +80,8 @@ const BLOCKED: [string, string][] = [
 ]
 
 const ALLOWED: string[] = [
+  'gh pr list --state open',
+  'gh run view 123 --log',
   'git commit -m "docs: never run git push here"',
   "git commit -m 'gh and az are for the user'",
   'git log --grep push',
@@ -186,7 +184,7 @@ describe('through the Bash tool', () => {
   test('the Monitor tool is guarded too', async ($, on) => {
     mock.env(on, {})
     on('tool.call', { tool: 'Monitor' }, () => ({ result: {} as never }))
-    const denied = await $.tool.call({ tool: 'Monitor', description: 'x', timeout_ms: 1000, command: 'gh run watch' })
-    expect(denied.deny).toContain('gh only works from the user')
+    const denied = await $.tool.call({ tool: 'Monitor', description: 'x', timeout_ms: 1000, command: 'az account show' })
+    expect(denied.deny).toContain('Live Azure/Terraform changes')
   })
 })
