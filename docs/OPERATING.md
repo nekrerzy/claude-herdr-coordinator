@@ -13,7 +13,8 @@ coord-coordinator --resume <id>   # resume a previous coordinator session (or --
 The launcher uses `--effort` (session-scoped) and never edits your global `modelSettings`. To raise effort temporarily: `/effort`, pick `high`, press `s` (this session only); return to medium the same way.
 If you are not in Herdr: open a terminal, run `herdr`, then run `coord-coordinator` in that pane.
 
-In a new coordinator session, the coordinator runs `coord coordinator`, `coord resume`, and arms `coord inbox --wait --actionable` as a background task (see `prompts/coordinator.md`). You just talk to it.
+The launcher loads `prompts/coordinator.md` (through `CLAUDE.md`), the guardrails (`plugins/coord-ui`) and the session hooks (`plugins/coord-hooks`). At start, on resume and after every compaction the hooks re-register the session, start the watcher if it is stopped, and tell the coordinator whether its wake-up (`coord inbox --wait --actionable`, a background task) is armed. You just talk to it.
+Always resume the coordinator with `coord-coordinator --resume <id>`. A session resumed any other way (a bare `claude --resume`, or from another folder) has none of the three, and after its next compaction it no longer knows it is the coordinator. `coord status` shows the model, effort and advisor the session really runs with.
 
 ## Register repositories and plan work
 ```bash
@@ -30,7 +31,7 @@ coord task add --title "survey X" --repo api --readonly  # research; shares the 
 coord launch <task> [--dry-run]                           # worktree + pane + worker + kickoff
 ```
 Repo notes (extra per-repo rules such as access limits) are personal: keep them in `$COORD_HOME/repo-notes/`, never in the toolkit repo; `examples/repo-notes.example.md` shows the format.
-`launch` refuses: a duplicate live worker, unmet dependencies, more than `max_active_workers` (default 10) active workers, overlapping paths in the same repo, or calls from a worker.
+`launch` refuses: a duplicate live worker, unmet dependencies, more than `max_active_workers` (default 10) live workers (the error names the finished idle ones; a closed worker holds no slot), paths that overlap a task still `running` or `blocked` in the same repo (`--allow-overlap` overrides), or calls from a worker. An overlap with a task that is `ready_for_review` is printed as a note about merge order, not refused: each task has its own worktree and branch.
 
 ## Status and inspection
 ```bash
@@ -44,7 +45,7 @@ coord inbox [--all]           # all unread notifications (marks them read)
 coord inbox --wait --actionable   # what the coordinator keeps armed in the background (see below)
 coord todo list [--all|--json]    # the user's numbered "needs you" list, commands ready to copy
 ```
-States: `planned → running ⇄ blocked → ready_for_review → validated`, plus `failed`, `cancelled`. Only the coordinator sets `validated` (`coord set <t> --state validated --evidence "..."`). Idle or exited is never success.
+States: `planned → running ⇄ blocked → ready_for_review → validated`, plus `failed`, `cancelled`. Only the coordinator sets `validated`: `coord set <t> validated --evidence "..."` (the state is positional; `--state` still works). `validated` and `cancelled` also close the task's worker, which frees its slot (`--keep-open` leaves it running); the session stays resumable. Idle or exited is never success. A `ready_for_review` task stays on `coord status` until it gets a verdict, and its NEXT column says how many days it has waited.
 
 ## Worker reports, wake-ups and the todo list
 Workers report with typed fields, validated by `coord report`:
@@ -57,13 +58,13 @@ coord report --state failed --headline "..."                          # --headli
 ```
 `--headline`: one line, at most 160 characters. `--needs-user` and `--link`: at most 400 characters each. `--summary` defaults to the headline. They are stored in `tasks/<id>/status.json` (`headline`, `needs_user`, `links`); older `status.json` files without them still load. `result.md` stays the full record.
 
-Wake profile: `coord inbox --wait` takes `--kinds k1,k2` (validated against the known kinds `running, blocked, ready_for_review, failed, blocked_dialog, exited, idle_no_report`; anything else is an argparse error) or `--actionable` (every known kind except `running`: `blocked, ready_for_review, failed, blocked_dialog, exited, idle_no_report`). It returns only when a matching entry is unread and prints only matching entries. The read cursor then moves to the newest entry printed, so entries of other kinds older than it (in practice `running` progress reports) are marked read without being printed; the output ends with `(+N entries of other kinds marked read; ...)`. They stay in `inbox.jsonl`: `coord inbox --all` shows them. Other-kind entries newer than the last one printed stay unread until the next wake or a plain `coord inbox`. An entry whose kind is not in the known list always matches (fail open) and is printed as `(unknown kind)`. `coord status` shows the unread count and how many are actionable.
+Wake profile: `coord inbox --wait` takes `--kinds k1,k2` (validated against the known kinds `running, blocked, ready_for_review, failed, blocked_dialog, exited, idle_no_report`; anything else is an argparse error) or `--actionable` (every known kind except `running`: `blocked, ready_for_review, failed, blocked_dialog, exited, idle_no_report`). It returns only when a matching entry is unread and prints only matching entries. The read cursor then moves to the newest entry printed, so entries of other kinds older than it (in practice `running` progress reports) are marked read without being printed; the output ends with `(+N entries of other kinds marked read; ...)`. They stay in `inbox.jsonl`: `coord inbox --all` shows them. Unread entries of a task that is already `validated` or `cancelled` are left out of every unread listing and count, and a wake prints one line per task, its newest entry, with `(+N earlier)` when older ones were superseded. `--batch` (default 30 s) is how long a wake collects a burst after the first entry. Other-kind entries newer than the last one printed stay unread until the next wake or a plain `coord inbox`. An entry whose kind is not in the known list always matches (fail open) and is printed as `(unknown kind)`. `coord status` shows the unread count and how many are actionable.
 
 The todo list (`$COORD_HOME/todo.jsonl`, append-only `add`/`done` events under `todo.lock`, ids never reused) holds every action only the user can take:
 ```bash
 coord todo add --task <id> --text "Push the branch" --cmd "git -C ~/src/api push origin coord/t004-x" --where laptop
 coord todo list [--all] [--json]   # open items, numbered; commands printed on their own lines
-coord todo done <n>
+coord todo done <n> [<n> ...]        # or: coord todo done --task <id>  (every open item of that task)
 ```
 Each `--needs-user` of a worker report becomes a todo at report time (source `report:<seq>`), so it shows up in the Workers pane before the coordinator reviews. An open item with the same (task, text) is not added twice; once done, a later report can add it again. `todo add` and `todo done` are coordinator-only. `coord status` prints the open-todo count.
 
@@ -113,6 +114,7 @@ coord task set <task> --effort xhigh --reason "..."        # before launch (or a
 coord relaunch <task> --model claude-opus-5-5 --effort high --stop --reason "..."  # same session, new model
 ```
 A relaunch onto another model keeps the session but drops a Fable session's earlier reasoning; to change models, prefer `coord escalate`.
+`--model` takes a full id, an id without the `claude-` prefix (`opus-5-5`) or an alias (`opus`, `sonnet`, `fable`, `haiku`); the full id is what is stored and verified.
 Every worker gets `--model`, `--effort`, `CLAUDE_CODE_EFFORT_LEVEL` (highest precedence), and `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`.
 Workers also get `--disallowedTools` denying coordinator-only `coord` subcommands, `herdr`, and edits to `registry.json`, so worker management stays with the coordinator. This is enforced by Claude permissions; it is not an OS sandbox.
 
@@ -134,6 +136,18 @@ Coordinator only (`HERDR_ENV=1` and `COORD_ROLE=coordinator`, which `coord-coord
 
 Checks: `claude plugin validate plugins/coord-ui` and `claude plugin test plugins/coord-ui`.
 
+## Session hooks (coord-hooks plugin)
+`plugins/coord-hooks` is a plain Claude Code plugin with two command hooks that call `coord hook`. It is loaded with `--plugin-dir` into the coordinator and every worker. It exists because rules that live only in a prompt are lost after a compaction or a resume.
+
+| Hook | Coordinator | Worker |
+|---|---|---|
+| `SessionStart` (startup, resume, compact) → `coord hook session-start` | Prints the role, the path of `prompts/coordinator.md` (with "read it now" if the session did not start in the toolkit folder), the watcher state (starting it if stopped), whether the wake-up is armed, each open task with its next action, and the unread and todo counts. Re-registers the session id. | After a compaction only: points at the brief, the progress file and the result file. |
+| `Stop` → `coord hook stop` | Continues the turn once if a task is `running` or `blocked` and no `coord inbox --wait` is armed. | Continues the turn once if the coordinator gave an instruction (kickoff, `coord prompt`, relaunch) and no `blocked`, `ready_for_review` or `failed` report has followed. |
+
+A `Stop` check never fires twice in a row (`stop_hook_active`), and a hook that fails prints a note and exits 0, so it cannot break a session. The role comes from `COORD_ROLE` (set by `coord-coordinator` and `coord launch`); without it, the session `coord coordinator` recorded counts as the coordinator. To cover a coordinator resumed without the launcher, add the same two commands (`coord hook session-start`, `coord hook stop`) to the hooks in your `~/.claude/settings.json`: every other session gets no output from them.
+
+Check: `claude plugin validate plugins/coord-hooks`.
+
 ## Escalate a hard question
 ```bash
 coord escalate <task> --question "..." --context "what was tried / completed"   # read-only, next rung up
@@ -147,10 +161,15 @@ With no `--tier/--model/--effort`, the escalation takes the next rung above what
 coord prompt <task> "new instruction"   # refused by Herdr if the worker is at a dialog
 coord cancel <task> [--reason ...]      # stops the worker, closes its pane, keeps worktree + branch
 coord close <task>                      # after review: stop a finished worker to free a slot
-coord relaunch <task> [--fresh]         # resume the same Claude session in a new pane
+coord relaunch <task> [--fresh] [--message "..."]   # resume the same Claude session in a new pane; reopens a validated task
+coord archive [--days N] [--dry-run]    # move settled tasks to registry-archive.json; --restore <task>|all undoes it
 coord kick <task>                       # send the kickoff prompt if launch stopped at a startup dialog
 coord cleanup <task> --yes              # remove finished worktrees (refuses if dirty; branches kept)
 ```
+
+`coord close` on a `ready_for_review` task reminds you that it still needs a verdict. `coord prompt` to a closed worker says to use `coord relaunch --message`; a prompt to a validated task whose worker was kept open sets it back to `running`.
+
+`coord archive` moves tasks out of `registry.json` once they have been `validated` or `cancelled` for 14 days (`--days`), their worker is closed, they have no open todo and no unfinished task depends on them. Task folders, worktrees and branches stay; `coord show <task>` on an archived task says how to restore it. `coord resume` mentions it when 25 or more tasks qualify.
 
 ## Watcher and resume
 ```bash
@@ -163,8 +182,10 @@ The watcher subscribes to Herdr events and re-reads state every 10 s as a fallba
 ## Folder trust
 Claude Code asks once per **repository** (worktrees inherit the main repo's trust). A worker of a not-yet-trusted repo stops at the dialog: `coord launch` reports it, the watcher notifies, and **you** accept it in the worker pane, then run `coord kick <task>`. coord never answers that dialog.
 
+Workers also get their task folder with `--add-dir`, and Claude Code asks about that folder too ("Adding a new directory") unless it or a folder above it is trusted. Trust `$COORD_HOME/tasks` once: run `claude` in that folder and accept the dialog. Until then every launch stops there; `coord launch` names the dialog and `coord doctor` warns about it (it reads the trust records in `~/.claude.json`, and says nothing when it cannot read them).
+
 ## Files
-`$COORD_HOME/registry.json` (coordinator-owned), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}`, `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md,answers.jsonl,inbox.cursor}`, `lead-rules.md` (yours). Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
+`$COORD_HOME/registry.json` (coordinator-owned), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (plus `.report-due` while a report is owed), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md,answers.jsonl,inbox.cursor}`, `lead-rules.md` (yours). Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
 
 ## Demo
 `scripts/demo-setup.sh` creates disposable repos in `$COORD_DEMO_DIR` (default `~/coord-demo`) and `COORD_HOME=~/.local/share/coord-demo`. Remove the demo when done (after `coord watch stop` with that COORD_HOME): close the `coord-demo` Herdr tab, then delete the demo dir and `~/.local/share/coord-demo`.

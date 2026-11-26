@@ -30,6 +30,9 @@ repo notes, tasks, results and memory stay on your machine and never go into thi
   actions only you can take (`--needs-user`) and evidence `--link`s. The coordinator reads them with
   `coord show <task> --brief`, has a sub-agent review the diff and re-run the validation, and puts every
   hand-off to you on a numbered `coord todo` list that the `/workers` pane and the status line show.
+- **Session hooks** (`plugins/coord-hooks`): at session start, on resume and after every compaction they tell the
+  coordinator its role, start the watcher if it stopped and say whether the wake-up is armed; at the end of a turn
+  they ask a worker for a missing report and the coordinator for a missing wake-up.
 - **coord-ui mod** (`plugins/coord-ui`): loaded into the coordinator and every worker; it blocks pushes, `gh`, `az`, live Terraform, AKS, AI commit trailers and discarding uncommitted work, and gives the coordinator a `/workers` pane and a status line.
 
 `docs/OPERATING.md` is the command reference.
@@ -72,6 +75,8 @@ clone and never touches your state.
 
 1. Start Herdr (`herdr`) and open a pane.
 2. In that pane, run `coord-coordinator`. The first time, Claude Code asks you to trust the toolkit folder.
+   Resume it later with `coord-coordinator --resume <session>` (not a bare `claude --resume`): the launcher is
+   what loads the coordinator prompt, the guardrails and the session hooks.
 3. Talk to the coordinator. To try it on throwaway repos first, run `scripts/demo-setup.sh`, then start the
    coordinator with `COORD_HOME=~/.local/share/coord-demo coord-coordinator`. The demo repos go in
    `~/coord-demo` (override with `COORD_DEMO_DIR`).
@@ -145,6 +150,9 @@ Required:
 - **Folder trust**: Claude Code asks once per repository, and worktrees inherit the main repo's trust. A
   worker in a repo you have not trusted yet stops at the dialog. The watcher notifies you, you accept it in
   the worker pane, and then you run `coord kick <task>`. coord never answers dialogs.
+- **Task folder trust**: run `claude` once in `$COORD_HOME/tasks` and accept the trust dialog. Each worker gets
+  its task folder with `--add-dir`, and without that trust every launch stops at "Adding a new directory".
+  `coord doctor` warns when it is missing.
 
 Set by coord, no global setting needed:
 - Model and effort: workers get `--model`, `--effort` and `CLAUDE_CODE_EFFORT_LEVEL`. The coordinator gets
@@ -206,6 +214,7 @@ is missing, and the next `coord resume` rewrites those registry paths.
 uv run pytest -q
 uv run ruff check && uv run ruff format --check
 claude plugin validate plugins/coord-ui && claude plugin test plugins/coord-ui
+claude plugin validate plugins/coord-hooks
 ```
 
 ## License
