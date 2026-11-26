@@ -146,6 +146,14 @@ def now_iso() -> str:
     return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
 
 
+def iso_age(ts: str | None) -> float | None:
+    """Seconds since an ISO timestamp, or None if absent or unparsable."""
+    try:
+        return max(0.0, time.time() - datetime.fromisoformat(ts).timestamp()) if ts else None
+    except (ValueError, TypeError):
+        return None
+
+
 def atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -650,7 +658,9 @@ def next_action(reg: dict, task: dict, live: str, report: dict) -> str:
     if live in ("exited", "gone", "replaced") and s in ("running", "blocked"):
         return "worker gone: coord relaunch"
     if s == "ready_for_review":
-        return "show --brief; review in a sub-agent; coord set validated|failed"
+        days = int((iso_age(task.get("updated")) or 0) // 86400)
+        waited = f" (waiting {days}d)" if days else ""
+        return f"show --brief; review in a sub-agent; coord set validated|failed{waited}"
     if s == "running" and live in ("idle", "done"):
         return "idle without final report: inspect"
     if s == "running":
@@ -1242,17 +1252,28 @@ def cmd_cancel(args: argparse.Namespace) -> None:
     print(f"{task['id']} cancelled. Worktrees kept: {kept} (remove with `coord cleanup {task['id']} --yes`)")
 
 
+def close_worker(task: dict, force: bool) -> None:
+    """Stop a worker's Claude session and close its tab; state, session, and worktrees are kept."""
+    stop_worker(task, force=force)
+    with registry_edit() as reg:
+        reg["tasks"][task["id"]]["worker"]["status"] = "closed"
+    log_event("closed", task["id"], "worker closed")
+
+
 def cmd_close(args: argparse.Namespace) -> None:
     """Stop a finished worker's Claude session and close its pane; state, session, and worktrees are kept."""
     guard_not_worker()
     task = get_task(load_registry(), args.task)
+    tid = task["id"]
     if not task.get("worker"):
-        raise CoordError(f"{task['id']} has no worker")
-    stop_worker(task, force=args.force)
-    with registry_edit() as reg:
-        reg["tasks"][task["id"]]["worker"]["status"] = "closed"
-    log_event("closed", task["id"], "worker closed")
-    print(f"{task['id']}: worker closed (session {task['worker'].get('session_id')} can be resumed with relaunch)")
+        raise CoordError(f"{tid} has no worker")
+    close_worker(task, force=args.force)
+    print(f"{tid}: worker closed (session {task['worker'].get('session_id')} can be resumed with relaunch)")
+    if task["state"] == "ready_for_review":
+        print(
+            f"note: {tid} is ready_for_review with no verdict yet; it stays on `coord status` until you record one: "
+            f'`coord set {tid} validated --evidence "..."`, `coord set {tid} failed`, or `coord cancel {tid}`'
+        )
 
 
 def cmd_relaunch(args: argparse.Namespace) -> None:
@@ -1265,9 +1286,9 @@ def cmd_relaunch(args: argparse.Namespace) -> None:
     tid = task["id"]
     if not task.get("worker"):
         raise CoordError(f"{tid} was never launched; use `coord launch`")
-    if task["state"] in TERMINAL_STATES:
-        raise CoordError(f"{tid} is {task['state']}")
-    with locked(task_dir(tid) / ".launch.lock", blocking=False):
+    if task["state"] == "cancelled":
+        raise CoordError(f"{tid} is cancelled; add a new task instead")
+    with locked(task_dir(tid) / ".launch.lock", blocking=False):  # a validated task is reopened for follow-up work
         live, _ = live_state(task, live_agents())
         if live in AGENT_LIVE:
             if not args.stop:
@@ -1404,6 +1425,11 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     task = get_task(reg, args.task)
     if not task.get("worker"):
         raise CoordError(f"{task['id']} has no worker")
+    if task["worker"].get("status") == "closed":
+        raise CoordError(
+            f"{task['id']}'s worker is closed; resume its session and pass the instruction with "
+            f'`coord relaunch {task["id"]} --message "..."`'
+        )
     herdr(
         "agent",
         "prompt",
@@ -1421,23 +1447,40 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     with registry_edit() as reg:
         t = reg["tasks"][task["id"]]
         t.setdefault("redirects", []).append({"ts": now_iso(), "text": args.text})
-        if t["state"] in ("blocked", "ready_for_review", "failed"):
-            set_state(t, "running", "redirected")
+        if t["state"] in ("blocked", "ready_for_review", "failed", "validated"):
+            set_state(t, "running", "redirected")  # new instructions mean new work to review
     log_event("redirect", task["id"], args.text)
     print(f"sent to {task['worker']['agent_name']}")
 
 
 def cmd_set(args: argparse.Namespace) -> None:
+    """Coordinator state transition. A terminal state also closes the task's worker, which frees its slot."""
     guard_not_worker()
+    example = '`coord set <task> validated --evidence "PASS; uv run pytest (exit 0); diff reviewed"`'
+    if args.state and args.state_arg and args.state != args.state_arg:
+        raise CoordError(f"two different states given ({args.state_arg}, --state {args.state})")
+    state = args.state or args.state_arg
+    if not state:
+        raise CoordError(f"give the new state ({', '.join(TASK_STATES)}), e.g. {example}")
     with registry_edit() as reg:
         task = get_task(reg, args.task)
         if args.evidence:
             task["validation_evidence"].append({"ts": now_iso(), "evidence": args.evidence})
-        if args.state == "validated" and not (args.evidence or task["validation_evidence"]):
-            raise CoordError("validated requires --evidence (what you reviewed/ran and the result)")
-        set_state(task, args.state, args.note or args.evidence or "")
-    log_event("state", task["id"], f"-> {args.state}", note=args.note, evidence=args.evidence)
-    print(f"{task['id']}: {args.state}")
+        if state == "validated" and not (args.evidence or task["validation_evidence"]):
+            raise CoordError(
+                f"validated needs --evidence (what was reviewed and run, with the results), e.g. {example}"
+            )
+        set_state(task, state, args.note or args.evidence or "")
+    tid = task["id"]
+    log_event("state", tid, f"-> {state}", note=args.note, evidence=args.evidence)
+    print(f"{tid}: {state}")
+    worker = task.get("worker") or {}
+    if state in TERMINAL_STATES and worker and worker.get("status") != "closed" and not args.keep_open:
+        try:
+            close_worker(task, force=False)
+            print(f"{tid}: worker closed, slot freed (`coord relaunch {tid}` resumes its session for follow-up work)")
+        except CoordError as exc:
+            print(f"{tid}: worker left open ({exc}); close it with `coord close {tid}`")
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -2662,14 +2705,6 @@ BOARD_REFRESH = 15  # redraw at least this often (seconds)
 BOARD_POLL = 2  # mtime check interval (seconds)
 
 
-def iso_age(ts: str | None) -> float | None:
-    """Seconds since an ISO timestamp, or None if absent or unparsable."""
-    try:
-        return max(0.0, time.time() - datetime.fromisoformat(ts).timestamp()) if ts else None
-    except (ValueError, TypeError):
-        return None
-
-
 def age_text(seconds: float | None) -> str:
     if seconds is None:
         return "seen -"
@@ -3397,11 +3432,18 @@ def build_parser() -> argparse.ArgumentParser:
     ca.add_argument("--reason")
     ca.set_defaults(fn=cmd_cancel)
 
-    se = sub.add_parser("set", help="coordinator state transition (e.g. validated)")
+    se = sub.add_parser(
+        "set",
+        help='coordinator state transition: coord set <task> validated --evidence "..."',
+        description="Set a task's state. validated and cancelled also close the task's worker (its slot is freed; "
+        "the session stays resumable with `coord relaunch`).",
+    )
     se.add_argument("task")
-    se.add_argument("--state", required=True, choices=TASK_STATES)
-    se.add_argument("--evidence")
+    se.add_argument("state_arg", nargs="?", choices=TASK_STATES, metavar="STATE", help="|".join(TASK_STATES))
+    se.add_argument("--state", choices=TASK_STATES, help="same as the positional STATE")
+    se.add_argument("--evidence", help="required for validated: what was reviewed and run, with the results")
     se.add_argument("--note")
+    se.add_argument("--keep-open", action="store_true", help="leave the worker running after validated/cancelled")
     se.set_defaults(fn=cmd_set)
 
     rp = sub.add_parser("report", help="(worker) report state")

@@ -1545,3 +1545,94 @@ def test_board_sorts_newest_first_and_caps_columns(coord, capsys):
     assert "r10" in full and "more" not in full
     wide = board_out(coord, capsys, "--width", "120")
     assert "+3 more" in wide and "r08" not in wide
+
+
+# ------------------------------------------------- set / close / reopen
+
+
+def finished_worker(coord, monkeypatch, live="exited"):
+    """A task whose worker reported; its pane is still there, with the agent exited or in the given state."""
+    monkeypatch.setattr(coord.time, "sleep", lambda s: None)
+    tid = add_running_task(coord)
+    with coord.registry_edit() as reg:
+        reg["tasks"][tid]["worker"]["tab_id"] = "w1:t9"
+        coord.set_state(reg["tasks"][tid], "ready_for_review")
+    coord.set_herdr([] if live == "exited" else [agent("w1:p9", live, 1)], panes=["w1:p9"])
+    herdr_calls(coord)
+    return tid
+
+
+def test_set_takes_a_positional_state_and_says_what_is_missing(coord, monkeypatch, capsys):
+    tid = finished_worker(coord, monkeypatch)
+    assert coord.main(["set", tid]) == 1
+    assert "give the new state" in capsys.readouterr().err
+    assert coord.main(["set", tid, "validated"]) == 1
+    assert "validated needs --evidence" in capsys.readouterr().err
+    assert coord.main(["set", tid, "failed", "--state", "validated"]) == 1
+    assert coord.load_registry()["tasks"][tid]["state"] == "ready_for_review"
+    run(coord, "set", tid, "validated", "--evidence", "PASS; pytest (exit 0)")
+    task = coord.load_registry()["tasks"][tid]
+    assert task["state"] == "validated" and task["validation_evidence"][0]["evidence"].startswith("PASS")
+    run(coord, "set", tid, "--state", "failed", "--note", "old spelling still works")
+    assert coord.load_registry()["tasks"][tid]["state"] == "failed"
+
+
+def test_validated_closes_the_worker_unless_kept_open(coord, monkeypatch, capsys):
+    tid = finished_worker(coord, monkeypatch)
+    run(coord, "set", tid, "validated", "--evidence", "PASS", "--keep-open")
+    assert coord.load_registry()["tasks"][tid]["worker"]["status"] == "prompted" and herdr_calls(coord) == []
+    run(coord, "set", tid, "ready_for_review")
+    capsys.readouterr()
+    run(coord, "set", tid, "validated")  # earlier evidence counts
+    assert "worker closed, slot freed" in capsys.readouterr().out
+    assert coord.load_registry()["tasks"][tid]["worker"]["status"] == "closed"
+    assert ["tab", "close", "w1:t9"] in herdr_calls(coord)
+
+
+def test_validated_leaves_a_working_worker_open_and_says_so(coord, monkeypatch, capsys):
+    tid = finished_worker(coord, monkeypatch, live="working")
+    run(coord, "set", tid, "validated", "--evidence", "PASS")
+    out = capsys.readouterr().out
+    assert "worker left open" in out and f"coord close {tid}" in out
+    task = coord.load_registry()["tasks"][tid]
+    assert task["state"] == "validated" and task["worker"]["status"] == "prompted"
+
+
+def test_close_before_a_verdict_says_the_review_is_still_open(coord, monkeypatch, capsys):
+    tid = finished_worker(coord, monkeypatch)
+    run(coord, "close", tid)
+    out = capsys.readouterr().out
+    assert "worker closed" in out and "no verdict yet" in out
+    assert coord.main(["prompt", tid, "one more thing"]) == 1
+    assert f"coord relaunch {tid} --message" in capsys.readouterr().err
+
+
+def test_relaunch_reopens_a_validated_task_but_not_a_cancelled_one(coord, monkeypatch, capsys):
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    tid = finished_worker(coord, monkeypatch)
+    run(coord, "set", tid, "validated", "--evidence", "PASS")
+    run(coord, "relaunch", tid, "--message", "follow-up: also update the docs")
+    task = coord.load_registry()["tasks"][tid]
+    assert task["state"] == "running" and task["worker"]["status"] == "prompted"
+    prompts = [c for c in herdr_calls(coord) if c[:2] == ["agent", "prompt"]]
+    assert "follow-up: also update the docs" in prompts[-1][3]
+    run(coord, "set", tid, "cancelled")
+    assert coord.main(["relaunch", tid]) == 1
+    assert "is cancelled" in capsys.readouterr().err
+
+
+def test_prompt_reopens_a_validated_task_whose_worker_was_kept(coord, monkeypatch):
+    tid = finished_worker(coord, monkeypatch, live="idle")
+    run(coord, "set", tid, "validated", "--evidence", "PASS", "--keep-open")
+    run(coord, "prompt", tid, "also bump the changelog")
+    assert coord.load_registry()["tasks"][tid]["state"] == "running"
+
+
+def test_status_says_how_long_a_review_has_waited(coord):
+    tid = add_running_task(coord)
+    with coord.registry_edit() as reg:
+        task = reg["tasks"][tid]
+        coord.set_state(task, "ready_for_review")
+        task["updated"] = datetime.fromtimestamp(time.time() - 3 * 86400 - 60, UTC).isoformat()
+    reg = coord.load_registry()
+    assert coord.next_action(reg, reg["tasks"][tid], "gone", {}).endswith("(waiting 3d)")
