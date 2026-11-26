@@ -2486,8 +2486,10 @@ def coordinator_context(event: dict) -> list[str]:
         if task["state"] in TERMINAL_STATES or task["state"] == "planned":
             continue
         live = live_state(task, agents)[0] if agents is not None and task.get("worker") else "unknown"
-        action = next_action(reg, task, live, read_report(tid) or {})
-        lines.append(f"- task {tid}: {task['state']}, worker {live} -> {action}")
+        report = read_report(tid) or {}
+        if report.get("state") and report.get("seq", 0) > task.get("synced_report_seq", 0):
+            task = {**task, "state": report["state"]}  # a report `coord status` has not folded in yet
+        lines.append(f"- task {tid}: {task['state']}, worker {live} -> {next_action(reg, task, live, report)}")
     unread, todos = len(unread_inbox(ACTIONABLE_KINDS)), len(open_todos())
     lines.append(f"- {unread} unread actionable notification(s); {todos} open todo(s) for the user (`coord todo list`)")
     return lines

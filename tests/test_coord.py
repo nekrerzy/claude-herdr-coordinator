@@ -1162,13 +1162,21 @@ def test_session_start_hook_restores_the_coordinator_after_a_compaction(coord, m
     assert "0 unread actionable notification(s); 0 open todo(s)" in out
     assert coord.load_registry()["coordinator"]["session_id"] == "c-1"  # re-registered without being asked
 
+    coord.set_herdr([agent("w1:p9", "idle", 2)])
+    monkeypatch.setenv("COORD_TASK_ID", tid)
+    run(coord, "report", "--state", "ready_for_review", "--headline", "done")  # not yet folded into the registry
+    monkeypatch.delenv("COORD_TASK_ID")
+    capsys.readouterr()
+    assert hook(coord, monkeypatch, "session-start", {"session_id": "c-1", "source": "resume"}) == 0
+    assert f"task {tid}: ready_for_review, worker idle -> show --brief" in capsys.readouterr().out
+
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(ROOT))
     monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)
     with coord.locked(coord.HOME / "inbox.wait.lock"):  # a wait is armed
         assert hook(coord, monkeypatch, "session-start", {"session_id": "c-1", "source": "resume"}) == 0
     out = capsys.readouterr().out
     assert "read that file now" not in out and "watcher: running (pid 4242)" in out and "wake-up: armed" in out
-    assert started == ["start"]
+    assert started == ["start", "start"]  # only the two passes above, while it was stopped
 
 
 def test_session_start_hook_knows_the_recorded_coordinator_without_the_launcher(coord, monkeypatch, capsys):
