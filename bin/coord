@@ -54,6 +54,7 @@ MODEL_ALIASES = {  # stored as the full id, so `coord verify` compares like with
 TASK_STATES = ("planned", "running", "blocked", "ready_for_review", "validated", "failed", "cancelled")
 TERMINAL_STATES = ("validated", "cancelled")
 ACTIVE_STATES = ("running", "blocked", "ready_for_review")
+IN_FLIGHT_STATES = ("running", "blocked")  # a worker is still changing files
 REPORT_STATES = ("running", "blocked", "ready_for_review", "failed")
 AGENT_LIVE = ("working", "idle", "done", "blocked", "unknown")
 LOCKFILES = {
@@ -913,18 +914,26 @@ def ensure_worktree(p: dict) -> None:
         git(src, "worktree", "add", "-b", branch, str(wt), p["base_commit"])
 
 
-def check_conflicts(reg: dict, task: dict, agents: dict) -> list[str]:
-    problems = []
+def overlapping_tasks(reg: dict, task: dict, states: tuple[str, ...]) -> list[tuple[str, str]]:
+    """(repo, other task id) for each task in one of `states` that edits overlapping paths of the same repo."""
+    out = []
     for other in reg["tasks"].values():
-        if other["id"] == task["id"] or other["state"] not in ACTIVE_STATES:
+        if other["id"] == task["id"] or other["state"] not in states:
             continue
         for r in task["repos"]:
             if r["mode"] != "edit":
                 continue
             if any(o["repo"] == r["repo"] and o["mode"] == "edit" for o in other["repos"]):
                 if paths_overlap(task_paths(task, r["repo"]), task_paths(other, r["repo"])):
-                    problems.append(f"{r['repo']}: paths overlap with active task {other['id']}")
-    return problems
+                    out.append((r["repo"], other["id"]))
+    return out
+
+
+def check_conflicts(reg: dict, task: dict, agents: dict) -> list[str]:
+    """Overlaps with work in flight. A finished task's branch is a merge-order matter, not a launch blocker."""
+    return [
+        f"{repo}: paths overlap with active task {tid}" for repo, tid in overlapping_tasks(reg, task, IN_FLIGHT_STATES)
+    ]
 
 
 def ensure_workers_tab(policy: dict) -> str:
@@ -1191,17 +1200,35 @@ def cmd_launch(args: argparse.Namespace) -> None:
 
 def check_capacity(reg: dict, task: dict, agents: dict, policy: dict, allow_overlap: bool) -> None:
     """Enforce the global worker cap and per-repo path ownership before starting a worker."""
-    active = sum(1 for t in reg["tasks"].values() if live_state(t, agents)[0] in AGENT_LIVE)
-    if active >= policy["max_active_workers"]:
-        raise CoordError(
-            f"{active} active workers (max {policy['max_active_workers']}); close, finish or cancel one first"
+    live = {
+        t["id"]: live_state(t, agents)[0]
+        for t in reg["tasks"].values()
+        if t.get("worker") and t["worker"].get("status") != "closed"  # a closed worker holds no slot
+    }
+    active = [tid for tid, state in live.items() if state in AGENT_LIVE]
+    if len(active) >= policy["max_active_workers"]:
+        done = [
+            f"{tid} ({reg['tasks'][tid]['state']})"
+            for tid in active
+            if live[tid] in ("idle", "done") and reg["tasks"][tid]["state"] not in IN_FLIGHT_STATES
+        ]
+        hint = (
+            f"finished and idle: {', '.join(done)}; `coord close <task>` frees a slot and keeps the session"
+            if done
+            else "all are still working; wait, or cancel one"
         )
+        raise CoordError(f"{len(active)} active workers (max {policy['max_active_workers']}); {hint}")
     problems = check_conflicts(reg, task, agents)
     if problems and not allow_overlap:
         raise CoordError(
             "ownership conflict:\n  "
             + "\n  ".join(problems)
             + "\nserialize with --depends-on, narrow --paths, or pass --allow-overlap"
+        )
+    for repo, tid in overlapping_tasks(reg, task, ("ready_for_review",)):
+        print(
+            f"note: {repo}: paths overlap with {tid} (ready_for_review, not merged into your base); "
+            "mind the merge order"
         )
 
 

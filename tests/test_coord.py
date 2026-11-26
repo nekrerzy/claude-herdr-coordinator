@@ -1636,3 +1636,43 @@ def test_status_says_how_long_a_review_has_waited(coord):
         task["updated"] = datetime.fromtimestamp(time.time() - 3 * 86400 - 60, UTC).isoformat()
     reg = coord.load_registry()
     assert coord.next_action(reg, reg["tasks"][tid], "gone", {}).endswith("(waiting 3d)")
+
+
+# ------------------------------------------------------ capacity / overlap
+
+
+def test_overlap_blocks_only_on_work_in_flight(coord, monkeypatch, capsys):
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    monkeypatch.setattr(coord.time, "sleep", lambda s: None)
+    run(coord, "repo", "add", "m", str(make_repo(coord.tmp / "mono")))
+    run(coord, "task", "add", "--id", "a", "--title", "a", "--repo", "m")
+    run(coord, "task", "add", "--id", "b", "--title", "b", "--repo", "m")
+    with coord.registry_edit() as reg:
+        coord.set_state(reg["tasks"]["a"], "running")
+    assert coord.main(["launch", "b"]) == 1
+    assert "ownership conflict" in capsys.readouterr().err
+    with coord.registry_edit() as reg:
+        coord.set_state(reg["tasks"]["a"], "ready_for_review")
+    run(coord, "launch", "b")
+    assert "paths overlap with a (ready_for_review" in capsys.readouterr().out
+    assert coord.load_registry()["tasks"]["b"]["state"] == "running"
+
+
+def test_cap_names_the_finished_idle_workers_and_ignores_closed_ones(coord, monkeypatch, capsys):
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    tid = add_running_task(coord, "one", pane="w1:p1", session="s-1")
+    run(coord, "task", "add", "--id", "two", "--title", "two", "--repo", "r", "--readonly")
+    run(coord, "task", "add", "--id", "next", "--title", "next", "--repo", "r", "--readonly")
+    with coord.registry_edit() as reg:
+        reg["tasks"]["two"]["worker"] = {**reg["tasks"][tid]["worker"], "pane_id": "w1:p2", "session_id": "s-2"}
+        coord.set_state(reg["tasks"]["two"], "running")
+        coord.set_state(reg["tasks"][tid], "ready_for_review")
+    policy = {**coord.load_policy(), "max_active_workers": 2}
+    agents = {a["pane_id"]: a for a in (agent("w1:p1", "idle", 1, "s-1"), agent("w1:p2", "working", 2, "s-2"))}
+    reg = coord.load_registry()
+    with pytest.raises(
+        coord.CoordError, match=rf"2 active workers \(max 2\); finished and idle: {tid} \(ready_for_review\)"
+    ):
+        coord.check_capacity(reg, reg["tasks"]["next"], agents, policy, False)
+    reg["tasks"][tid]["worker"]["status"] = "closed"
+    coord.check_capacity(reg, reg["tasks"]["next"], agents, policy, False)
