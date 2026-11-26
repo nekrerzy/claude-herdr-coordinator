@@ -54,7 +54,6 @@ MODEL_ALIASES = {  # stored as the full id, so `coord verify` compares like with
 }
 TASK_STATES = ("planned", "running", "blocked", "ready_for_review", "validated", "failed", "cancelled")
 TERMINAL_STATES = ("validated", "cancelled")
-ACTIVE_STATES = ("running", "blocked", "ready_for_review")
 IN_FLIGHT_STATES = ("running", "blocked")  # a worker is still changing files
 ARCHIVE_DAYS = 14  # `coord archive` moves tasks settled this long out of registry.json
 REPORT_STATES = ("running", "blocked", "ready_for_review", "failed")
@@ -1253,6 +1252,8 @@ def cmd_cancel(args: argparse.Namespace) -> None:
     with registry_edit() as reg:
         t = reg["tasks"][task["id"]]
         set_state(t, "cancelled", args.reason or "cancelled by coordinator")
+        if t.get("worker"):
+            t["worker"]["status"] = "closed"  # stopped above; a closed worker holds no slot and can be archived
     log_event("cancelled", task["id"], args.reason or "")
     kept = ", ".join(w["worktree"] for w in task.get("worktrees", [])) or "none"
     print(f"{task['id']} cancelled. Worktrees kept: {kept} (remove with `coord cleanup {task['id']} --yes`)")
@@ -1717,15 +1718,21 @@ def cmd_archive(args: argparse.Namespace) -> None:
     """
     guard_not_worker()
     path = HOME / "registry-archive.json"
-    # A task is always written to its destination before it leaves its source, so a crash in between leaves it
-    # in both files (the registry copy wins) and never in neither.
+    # A task is always written to its destination before it leaves its source, so a crash in between leaves an
+    # identical copy in both files and never in neither.
     if args.restore:
         with registry_edit() as reg:
             archive = load_archive()
-            ids = list(archive["tasks"]) if args.restore == ["all"] else args.restore
+            ids = list(archive["tasks"]) if args.restore == ["all"] else list(dict.fromkeys(args.restore))
             unknown = [i for i in ids if i not in archive["tasks"]]
             if unknown:
                 raise CoordError(f"not in the archive: {', '.join(unknown)}")
+            taken = [i for i in ids if i in reg["tasks"] and reg["tasks"][i] != archive["tasks"][i]]
+            if taken:  # an identical copy is an interrupted run; a different record is another task with that id
+                raise CoordError(
+                    f"the registry already has a different task with id {', '.join(taken)}; nothing restored "
+                    f"(the archived record stays in {path})"
+                )
             for tid in ids:
                 reg["tasks"].setdefault(tid, archive["tasks"][tid])
             reg["tasks"] = dict(sorted(reg["tasks"].items(), key=lambda kv: kv[1].get("seq", 0)))

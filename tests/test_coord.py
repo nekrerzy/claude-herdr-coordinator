@@ -1340,13 +1340,19 @@ def test_archive_moves_settled_tasks_and_restore_brings_them_back(coord, capsys)
     assert "coord archive --restore old" in capsys.readouterr().err
     assert coord.main(["task", "add", "--id", "old", "--title", "again", "--repo", "r"]) == 1
     assert "archived task" in capsys.readouterr().err
-    run(coord, "status", "--all")  # commands of this and of the installed version only see what is left
+    run(coord, "status", "--all")  # other commands simply see what is left
     assert coord.main(["archive", "--restore", "nope"]) == 1
     run(coord, "archive", "--restore", "all")
     assert coord.load_registry() == before and coord.load_archive()["tasks"] == {}  # rollback is exact
-    coord.atomic_write(coord.HOME / "registry-archive.json", json.dumps({"version": 1, "tasks": {"old": {"stale": 1}}}))
-    run(coord, "archive", "--restore", "old")  # in both files after an interrupted run: the registry copy wins
+    both = {"version": 1, "tasks": {"old": before["tasks"]["old"]}}
+    coord.atomic_write(coord.HOME / "registry-archive.json", json.dumps(both))
+    run(coord, "archive", "--restore", "old", "old")  # in both files after an interrupted run: nothing is lost
     assert coord.load_registry() == before and coord.load_archive()["tasks"] == {}
+    other = {"version": 1, "tasks": {"old": {**before["tasks"]["old"], "title": "an older task with this id"}}}
+    coord.atomic_write(coord.HOME / "registry-archive.json", json.dumps(other))
+    assert coord.main(["archive", "--restore", "old"]) == 1  # a different record: refused, and kept in the archive
+    assert "different task with id old" in capsys.readouterr().err
+    assert coord.load_registry() == before and coord.load_archive() == other
     run(coord, "show", "old", "--brief")
 
 
@@ -1389,3 +1395,11 @@ def test_inbox_wait_reads_the_registry_only_when_the_unread_set_changes(coord, c
     run(coord, "inbox", "--wait", "--actionable", "--timeout", "20", "--batch", "0")
     assert "no notifications (timeout)" in capsys.readouterr().out
     assert len(loads) == 1  # one settled entry stays unread for many passes; the registry was read once
+
+
+def test_cancel_closes_the_worker_so_the_task_can_be_archived(coord, monkeypatch, capsys):
+    tid = finished_worker(coord, monkeypatch)
+    run(coord, "cancel", tid, "--reason", "superseded")
+    task = coord.load_registry()["tasks"][tid]
+    assert task["state"] == "cancelled" and task["worker"]["status"] == "closed"
+    assert coord.archivable(coord.load_registry(), 0) == [tid]
