@@ -56,6 +56,7 @@ TASK_STATES = ("planned", "running", "blocked", "ready_for_review", "validated",
 TERMINAL_STATES = ("validated", "cancelled")
 ACTIVE_STATES = ("running", "blocked", "ready_for_review")
 IN_FLIGHT_STATES = ("running", "blocked")  # a worker is still changing files
+ARCHIVE_DAYS = 14  # `coord archive` moves tasks settled this long out of registry.json
 REPORT_STATES = ("running", "blocked", "ready_for_review", "failed")
 AGENT_LIVE = ("working", "idle", "done", "blocked", "unknown")
 LOCKFILES = {
@@ -85,6 +86,7 @@ WORKER_DENY = [
     "Bash(coord task *)",
     "Bash(coord repo *)",
     "Bash(coord cleanup *)",
+    "Bash(coord archive *)",
     "Bash(coord watch *)",
     "Bash(coord todo add *)",
     "Bash(coord todo done *)",
@@ -324,7 +326,14 @@ def get_task(reg: dict, task_id: str) -> dict:
     matches = [t for t in reg["tasks"] if t.startswith(task_id)]
     if len(matches) == 1:
         return reg["tasks"][matches[0]]
+    if not matches and task_id in load_archive()["tasks"]:
+        raise CoordError(f"task {task_id} is archived; `coord archive --restore {task_id}` brings it back")
     raise CoordError(f"unknown task {task_id!r}" + (f"; ambiguous: {matches}" if matches else ""))
+
+
+def load_archive() -> dict:
+    """Finished tasks moved out of registry.json by `coord archive` (same task records, keyed by id)."""
+    return read_json(HOME / "registry-archive.json", None) or {"version": 1, "tasks": {}}
 
 
 def task_dir(task_id: str) -> Path:
@@ -810,6 +819,8 @@ def cmd_task_add(args: argparse.Namespace) -> None:
                 raise CoordError(f"task id {args.id} exists with a different title")
             print(f"exists {args.id}")
             return
+        if args.id and args.id in load_archive()["tasks"]:
+            raise CoordError(f"task id {args.id} is taken by an archived task; choose another id")
         reg["seq"] += 1
         seq = reg["seq"]
         tid = args.id or f"t{seq:03d}-{slugify(args.title)}"
@@ -1849,6 +1860,61 @@ def cmd_cleanup(args: argparse.Namespace) -> None:
         print(f"removed {w['worktree']} (branch {w['branch']} kept)")
 
 
+def archivable(reg: dict, days: float) -> list[str]:
+    """Settled tasks nothing refers to any more: validated or cancelled for `days`, worker closed, no open todo,
+    and no unfinished task depending on them."""
+    needed = {d for t in reg["tasks"].values() if t["state"] not in TERMINAL_STATES for d in t.get("depends_on", [])}
+    with_todos = {t["task"] for t in open_todos()}
+    return [
+        tid
+        for tid, t in reg["tasks"].items()
+        if t["state"] in TERMINAL_STATES
+        and (iso_age(t.get("updated")) or 0) >= days * 86400
+        and (not t.get("worker") or t["worker"].get("status") == "closed")
+        and tid not in needed
+        and tid not in with_todos
+    ]
+
+
+def cmd_archive(args: argparse.Namespace) -> None:
+    """Move settled tasks from registry.json to registry-archive.json, or back with --restore.
+
+    Task folders (brief, result, progress), worktrees and branches are not touched.
+    """
+    guard_not_worker()
+    path = HOME / "registry-archive.json"
+    with registry_edit() as reg:
+        archive = load_archive()
+        before = len(json.dumps(reg))
+        if args.restore:
+            ids = list(archive["tasks"]) if args.restore == ["all"] else args.restore
+            unknown = [i for i in ids if i not in archive["tasks"]]
+            if unknown:
+                raise CoordError(f"not in the archive: {', '.join(unknown)}")
+            for tid in ids:
+                reg["tasks"].setdefault(tid, archive["tasks"][tid])  # the registry copy wins if both exist
+                del archive["tasks"][tid]
+            reg["tasks"] = dict(sorted(reg["tasks"].items(), key=lambda kv: kv[1].get("seq", 0)))
+            print(f"restored {len(ids)} task(s): {', '.join(ids) or '-'}")
+        else:
+            ids = archivable(reg, args.days)
+            if args.dry_run or not ids:
+                print(f"{len(ids)} task(s) can be archived (settled for {args.days:g}+ days): {', '.join(ids) or '-'}")
+                return
+            for tid in ids:
+                archive["tasks"][tid] = reg["tasks"][tid]
+            atomic_write(path, json.dumps(archive, indent=2) + "\n")  # written before the registry drops them
+            for tid in ids:
+                del reg["tasks"][tid]
+            after = len(json.dumps(reg))
+            print(
+                f"archived {len(ids)} task(s) to {path}; registry {before // 1024} KB -> {after // 1024} KB. "
+                "`coord archive --restore <task>|all` brings them back."
+            )
+            return
+        atomic_write(path, json.dumps(archive, indent=2) + "\n")
+
+
 # ----------------------------------------------------------------- watcher
 
 
@@ -2794,6 +2860,9 @@ def cmd_resume(args: argparse.Namespace) -> None:
         cmd_watch(argparse.Namespace(action="start"))
     unread = unread_inbox()
     print(f"{len(unread)} unread notification(s); run `coord inbox`")
+    old = len(archivable(reg, ARCHIVE_DAYS))
+    if old >= 25:
+        print(f"{old} settled tasks can leave the registry: `coord archive` (reversible)")
 
 
 # ------------------------------------------------------------------- board
@@ -3734,6 +3803,19 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("task")
     cl.add_argument("--yes", action="store_true")
     cl.set_defaults(fn=cmd_cleanup)
+
+    ar = sub.add_parser(
+        "archive",
+        help="move settled tasks out of registry.json (reversible: --restore)",
+        description="Move tasks that have been validated or cancelled for --days, with a closed worker, no open todo "
+        "and nothing depending on them, to registry-archive.json. Task folders, worktrees and branches stay.",
+    )
+    ar.add_argument(
+        "--days", type=float, default=ARCHIVE_DAYS, help=f"settled for at least this long (default {ARCHIVE_DAYS})"
+    )
+    ar.add_argument("--dry-run", action="store_true", help="list what would be archived")
+    ar.add_argument("--restore", nargs="+", metavar="TASK", help="move these tasks back (`all` for every one)")
+    ar.set_defaults(fn=cmd_archive)
 
     w = sub.add_parser("watch")
     w.add_argument("action", choices=("start", "stop", "status", "run", "log"))

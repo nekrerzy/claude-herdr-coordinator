@@ -1876,3 +1876,44 @@ def test_todo_done_takes_several_numbers_or_a_task(coord, capsys):
     capsys.readouterr()
     run(coord, "todo", "done", "--task", tid)
     assert "no open todos" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- archive
+
+
+def test_archive_moves_settled_tasks_and_restore_brings_them_back(coord, capsys):
+    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
+    for tid in ("old", "fresh", "needed", "todo", "live", "waiting"):
+        run(coord, "task", "add", "--id", tid, "--title", tid, "--repo", "r", "--readonly")
+    run(coord, "task", "add", "--id", "dep", "--title", "dep", "--repo", "r", "--readonly", "--depends-on", "needed")
+    run(coord, "todo", "add", "--task", "todo", "--text", "push it")
+    long_ago = datetime.fromtimestamp(time.time() - 30 * 86400, UTC).isoformat()
+    with coord.registry_edit() as reg:
+        for tid in ("old", "fresh", "needed", "todo", "live"):
+            coord.set_state(reg["tasks"][tid], "validated")
+            if tid != "fresh":
+                reg["tasks"][tid]["updated"] = long_ago
+        reg["tasks"]["live"]["worker"] = {"pane_id": "w1:p1", "status": "prompted"}
+        reg["tasks"]["waiting"]["updated"] = long_ago  # planned: never archived
+    before = coord.load_registry()
+    capsys.readouterr()
+    run(coord, "archive", "--dry-run")
+    assert "1 task(s) can be archived" in capsys.readouterr().out and coord.load_registry() == before
+    run(coord, "archive")
+    assert "archived 1 task(s)" in capsys.readouterr().out
+    assert set(coord.load_registry()["tasks"]) == set(before["tasks"]) - {"old"}
+    assert coord.load_archive()["tasks"]["old"] == before["tasks"]["old"]
+    assert coord.main(["show", "old"]) == 1
+    assert "coord archive --restore old" in capsys.readouterr().err
+    assert coord.main(["task", "add", "--id", "old", "--title", "again", "--repo", "r"]) == 1
+    assert "archived task" in capsys.readouterr().err
+    run(coord, "status", "--all")  # commands of this and of the installed version only see what is left
+    assert coord.main(["archive", "--restore", "nope"]) == 1
+    run(coord, "archive", "--restore", "all")
+    assert coord.load_registry() == before and coord.load_archive()["tasks"] == {}  # rollback is exact
+    run(coord, "show", "old", "--brief")
+
+
+def test_workers_cannot_archive(coord, monkeypatch):
+    monkeypatch.setenv("COORD_ROLE", "worker")
+    assert coord.main(["archive"]) == 1 and "Bash(coord archive *)" in coord.WORKER_DENY
