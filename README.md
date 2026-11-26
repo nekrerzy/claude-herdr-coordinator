@@ -165,18 +165,6 @@ Install as above, then run `coord repo add` for each repository you clone there.
 copy `policy.json` across. Task history is local and does not need to move. Finish or cancel the open tasks
 first.
 
-## Upgrading from an in-repo `repo-notes/` layout
-
-Earlier versions kept repo notes in `repo-notes/` inside the toolkit. Before you pull this version (the
-pull deletes them), copy them out:
-
-```bash
-mkdir -p ~/.local/share/coord/repo-notes && cp repo-notes/*.md ~/.local/share/coord/repo-notes/
-```
-
-Briefs then fall back to `$COORD_HOME/repo-notes/<file>` whenever a registered `.../repo-notes/<file>` path
-is missing, and the next `coord resume` rewrites those registry paths.
-
 ## Configuration
 
 | Setting | Where | Default |

@@ -434,28 +434,6 @@ def make_fakebin(path: Path, claude="2.1.321 (Claude Code)", herdr="herdr 0.9.1"
     return path
 
 
-def test_moved_repo_notes_resolve_and_resume_migrates(coord, monkeypatch, capsys):
-    repo = make_repo(coord.tmp / "repo")
-    kept = coord.tmp / "kept-notes" / "repo-notes" / "kept.md"
-    kept.parent.mkdir(parents=True)
-    kept.write_text("still here\n")
-    old = coord.tmp / "old-clone" / "repo-notes" / "secret.md"  # pre-portable path; the file is gone
-    (coord.HOME / "repo-notes").mkdir()
-    (coord.HOME / "repo-notes" / "secret.md").write_text("rules\n")
-    run(coord, "repo", "add", "r", str(repo), "--instructions", str(old), "--instructions", str(kept))
-    run(coord, "task", "add", "--title", "x", "--repo", "r")
-    reg = coord.load_registry()
-    brief = coord.render_brief(reg, reg["tasks"]["t001-x"], coord.plan_repos(reg, reg["tasks"]["t001-x"], {}))
-    assert str(coord.HOME / "repo-notes" / "secret.md") in brief and str(old) not in brief
-    monkeypatch.setattr(coord, "watcher_pid", lambda: 4242)  # do not start a real watcher
-    run(coord, "resume")
-    assert "r: instructions ->" in capsys.readouterr().out
-    instructions = coord.load_registry()["repos"]["r"]["instructions"]
-    assert instructions[-2:] == [str(coord.HOME / "repo-notes" / "secret.md"), str(kept)]
-    run(coord, "resume")  # idempotent
-    assert "instructions ->" not in capsys.readouterr().out
-
-
 def test_worktree_root_and_claude_dir_overrides(coord, monkeypatch, tmp_path):
     monkeypatch.delenv("COORD_WORKTREE_ROOT", raising=False)
     assert coord.worktree_root({"worktree_root": None}) == coord.HOME / "worktrees"

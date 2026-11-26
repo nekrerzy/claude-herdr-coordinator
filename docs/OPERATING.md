@@ -141,7 +141,6 @@ coord cleanup <task> --yes              # remove finished worktrees (refuses if 
 ```bash
 coord watch start|stop|status|log   # daemon; pid in $COORD_HOME/watcher.pid; log in the coord-workers tab
 coord resume                        # reconcile registry vs panes, Git, result files; starts the watcher if stopped
-                                    # also rewrites registry paths to repo notes moved to $COORD_HOME/repo-notes
 ```
 The watcher subscribes to Herdr events and re-reads state every 10 s as a fallback. It writes `events.jsonl` and `inbox.jsonl` and shows Herdr toasts. It never types into a pane. Restarting it does not repeat notifications, and completions it missed while stopped are reported once.
 

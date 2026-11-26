@@ -294,26 +294,6 @@ def registry_edit() -> Iterator[dict]:
         atomic_write(HOME / "registry.json", json.dumps(reg, indent=2) + "\n")
 
 
-def resolve_instruction(path: str) -> str:
-    """Map a missing `.../repo-notes/<file>` (the pre-portable in-repo location) to $COORD_HOME/repo-notes."""
-    p = Path(path)
-    moved = HOME / "repo-notes" / p.name
-    if not p.exists() and p.parent.name == "repo-notes" and moved.exists():
-        return str(moved)
-    return path
-
-
-def migrate_notes(reg: dict) -> list[str]:
-    """Rewrite registry instruction paths whose repo notes moved to $COORD_HOME/repo-notes."""
-    changes = []
-    for repo in reg["repos"].values():
-        new = [resolve_instruction(i) for i in repo.get("instructions", [])]
-        if new != repo.get("instructions", []):
-            repo["instructions"] = new
-            changes.append(f"{repo['name']}: instructions -> {new}")
-    return changes
-
-
 def get_task(reg: dict, task_id: str) -> dict:
     if task_id in reg["tasks"]:
         return reg["tasks"][task_id]
@@ -594,7 +574,7 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
         else:
             lines += [f"- **{p['repo']}** (read-only) — `{p['path']}`; do not modify."]
         for ins in repo.get("instructions", []):
-            lines.append(f"  - read repo instructions first: `{resolve_instruction(ins)}`")
+            lines.append(f"  - read repo instructions first: `{ins}`")
     lines += [
         "",
         "## Constraints",
@@ -2401,7 +2381,7 @@ def cmd_resume(args: argparse.Namespace) -> None:
     guard_not_worker()
     agents = live_agents()
     with registry_edit() as reg:
-        changes = migrate_notes(reg) + sync_states(reg, agents)
+        changes = sync_states(reg, agents)
     reg = load_registry()
     print("\n".join(changes) or "registry already consistent with live state")
     for tid, task in reg["tasks"].items():
@@ -2682,7 +2662,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             )
         )
         for ins in r.get("instructions", []):
-            if not Path(resolve_instruction(ins)).exists():
+            if not Path(ins).exists():
                 checks.append(("warn", f"repo {r['name']}", f"instruction file missing: {ins}"))
     if folder_trusted(HOME / "tasks") is False:  # unknown (None) is not reported: the record format is Claude Code's
         checks.append(
