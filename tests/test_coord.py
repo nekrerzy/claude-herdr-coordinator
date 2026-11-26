@@ -75,6 +75,7 @@ def coord(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "HOME", home)
     monkeypatch.setattr(mod, "HERDR", str(fake))
     monkeypatch.setattr(mod, "CLAUDE_PROJECTS", tmp_path / "projects")
+    monkeypatch.setattr(mod, "CLAUDE_JSON", tmp_path / "claude.json")
     monkeypatch.setenv("FAKE_HERDR_STATE", str(state))
     monkeypatch.setenv("HERDR_ENV", "1")
     monkeypatch.delenv("COORD_ROLE", raising=False)
@@ -1820,3 +1821,39 @@ def test_coord_hooks_plugin_layout():
         command = hooks[event][0]["hooks"][0]["command"]
         assert command.endswith(f'/../../bin/coord" hook {arg}') and "${CLAUDE_PLUGIN_ROOT}" in command
     assert (plugin / ".." / ".." / "bin" / "coord").resolve() == (ROOT / "bin" / "coord").resolve()
+
+
+# ------------------------------------------------------- startup dialogs
+
+ADD_DIR_SCREEN = "Adding a new directory:\n\n /x/tasks/t\n\n This session hasn't worked here before.\n ❯ No, exit\n"
+
+
+def test_launch_names_the_startup_dialog_and_the_lasting_fix(coord, monkeypatch, capsys):
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    monkeypatch.setattr(coord.time, "sleep", lambda s: None)
+    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
+    for tid, screen, expected in (
+        ("a", ADD_DIR_SCREEN, f"runs `claude` once in {coord.HOME / 'tasks'}"),
+        ("b", "Do you trust the files in this folder?", "folder-trust dialog for the repository"),
+        ("c", "something else", "coord peek c"),
+    ):
+        run(coord, "task", "add", "--id", tid, "--title", tid, "--repo", "r", "--readonly")
+        coord.set_herdr([], start_error="agent_not_ready", screen=screen)
+        capsys.readouterr()
+        assert coord.main(["launch", tid]) == 1
+        err = capsys.readouterr().err
+        assert "agent_not_ready" in err and expected in err and f"coord kick {tid}" in err
+        assert coord.load_registry()["tasks"][tid]["state"] == "blocked"
+
+
+def test_doctor_warns_when_the_task_folder_is_not_trusted(coord, capsys):
+    tasks = coord.HOME / "tasks"
+    assert coord.folder_trusted(tasks) is None  # no Claude Code records: say nothing
+    coord.CLAUDE_JSON.write_text(json.dumps({"projects": {str(tasks.parent): {"hasTrustDialogAccepted": False}}}))
+    assert coord.folder_trusted(tasks) is False
+    coord.main(["doctor"])
+    assert "warn  task folder trust" in capsys.readouterr().out
+    coord.CLAUDE_JSON.write_text(json.dumps({"projects": {str(tasks.parent): {"hasTrustDialogAccepted": True}}}))
+    assert coord.folder_trusted(tasks) is True  # trust of a folder above covers it
+    coord.main(["doctor"])
+    assert "task folder trust" not in capsys.readouterr().out

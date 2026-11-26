@@ -35,6 +35,7 @@ TOOL_DIR = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("COORD_HOME", "~/.local/share/coord")).expanduser()
 HERDR = os.environ.get("HERDR_BIN_PATH", "herdr")
 CLAUDE_PROJECTS = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "projects"
+CLAUDE_JSON = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~")).expanduser() / ".claude.json"  # folder-trust records
 MIN_PYTHON = (3, 12)
 PREREQS = {  # name: (version command, minimum version (oldest verified), purpose, required)
     "git": (["git", "--version"], (2, 28), "worktrees", True),
@@ -107,6 +108,7 @@ STREAM_REPLACE = ("next", "state")  # the others append a dated bullet
 LEAD_SETTINGS = '{"crossSessionInbound":"accept"}'  # lets the coordinator SendMessage the lead
 STREAM_ADD_MAX = 27  # new names only: Herdr agent names max 32 chars, and the lead is `lead-<name>`
 TRUST_RE = re.compile(r"do you trust|trust (the files in )?this folder|yes, i trust", re.IGNORECASE)
+ADD_DIR_RE = re.compile(r"adding a new directory", re.IGNORECASE)  # the --add-dir dialog for an untrusted folder
 
 DEFAULT_POLICY: dict[str, Any] = {
     "max_active_workers": 10,
@@ -1123,12 +1125,38 @@ def start_worker(
         with registry_edit() as reg:
             reg["tasks"][tid]["worker"]["status"] = f"start_error:{getattr(exc, 'code', 'error')}"
             set_state(reg["tasks"][tid], "blocked", f"worker start: {exc}")
-        raise CoordError(
-            f"{exc}. Do not relaunch before inspecting. Pane {pane} kept: `coord peek {tid}`. "
-            "If a trust/consent dialog is shown, answer it yourself, then `coord kick "
-            f"{tid}`."
-        ) from None
+        raise CoordError(f"{exc}. {start_failure_hint(tid, pane)}") from None
     kick(tid, kickoff)
+
+
+def start_failure_hint(tid: str, pane: str) -> str:
+    """What stopped a worker at startup, read from its screen, and what the user does about it."""
+    try:
+        screen = herdr("pane", "read", pane, "--source", "recent-unwrapped", "--lines", "60", raw=True)
+    except CoordError:
+        screen = ""
+    then = f"then run `coord kick {tid}` (do not relaunch)"
+    if ADD_DIR_RE.search(screen):
+        return (
+            f'It is at Claude Code\'s "Adding a new directory" dialog for {task_dir(tid)}. The user answers it in tab '
+            f"{tid}; {then}. To end this for every task, the user runs `claude` once in {HOME / 'tasks'} and accepts "
+            "the trust dialog there (it covers every task folder below it; `coord doctor` checks it)."
+        )
+    if TRUST_RE.search(screen):
+        return f"It is at the folder-trust dialog for the repository. The user answers it in tab {tid}; {then}."
+    return (
+        f"Do not relaunch before inspecting. Pane {pane} kept: `coord peek {tid}`. If a dialog is shown, "
+        f"the user answers it; {then}."
+    )
+
+
+def folder_trusted(path: Path) -> bool | None:
+    """Whether Claude Code records `path` or a folder above it as trusted; None if its records cannot be read."""
+    try:
+        projects = json.loads(CLAUDE_JSON.read_text())["projects"]
+        return any((projects.get(str(p)) or {}).get("hasTrustDialogAccepted") for p in (path, *path.parents))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def kick(task_id: str, kickoff: str | None = None) -> None:
@@ -3403,6 +3431,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         for ins in r.get("instructions", []):
             if not Path(resolve_instruction(ins)).exists():
                 checks.append(("warn", f"repo {r['name']}", f"instruction file missing: {ins}"))
+    if folder_trusted(HOME / "tasks") is False:  # unknown (None) is not reported: the record format is Claude Code's
+        checks.append(
+            (
+                "warn",
+                "task folder trust",
+                f"{HOME / 'tasks'} is not trusted in Claude Code, so every launch stops at the "
+                '"Adding a new directory" dialog; run `claude` once in that folder and accept the trust dialog',
+            )
+        )
     pid = watcher_pid()
     checks.append(
         ("ok", "watcher", f"running pid {pid}")
