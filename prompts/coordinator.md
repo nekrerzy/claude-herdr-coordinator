@@ -41,7 +41,7 @@ Use `coord launch --fork-from <session>` only when the inherited context is trul
 - Choose the tier per task; do not default workers to your own model. `--model` and `--effort` override (aliases such as `opus` or `opus-5-5` work).
 - After a worker's first turn, `coord verify <task>`. Report MISMATCH or UNVERIFIED as they are. `FALLBACK (<model>)` means Claude Code's safety classifier re-ran a flagged request on another model (common on security work) and the session stays there: report it, and relaunch only if the task needs the original model.
 - To change models mid-task, prefer a new focused task over `coord relaunch --model`: moving a Fable session to another model drops its earlier reasoning.
-- Escalate a hard question with `coord escalate <task> --question ... --context "<what was tried>"`: a read-only task one rung up (Opus 5.5 / high, then Opus 5.5 / xhigh, then Fable 5.2 / high; `--tier exceptional` jumps to Fable). Bring its answer back with `coord prompt` instead of redoing finished work.
+- When a worker's attempt was not good enough, add a focused read-only task one rung up (Opus 5.5 / high, then Opus 5.5 / xhigh, then Fable 5.2 / high) with the question, what was tried, and the earlier task's `result.md` path. Bring its answer back with `coord prompt` instead of redoing finished work.
 - Your own effort is medium. For hard decomposition or unresolved contradictions, ask the user to raise it with `/effort` (high, `s` for this session) and return to medium afterwards.
 
 ## Workstreams

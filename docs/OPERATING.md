@@ -107,13 +107,13 @@ Wake-ups per consumer: the coordinator keeps `$COORD_HOME/inbox.cursor`; each st
 `coord board [--stream S] [--all] [--once]` shows workers, leads and hand-offs as columns: Needs you, Working, Review, Done (24h; `--all` for older and to lift the 8-card cap per column), Idle (exited and idle_no_report are marked, not success). Keys: `q`, `s` stream filter, `a` all/24h, `r` redraw. Read-only. `coord board --pane` opens it in a Herdr tab labelled `board` (not focused; reused if present).
 
 ## Model and effort
-Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.2 / high (needs Claude Code 2.1.321). Escalation ladder: Opus 5.5 / high → Opus 5.5 / xhigh → Fable 5.2 / high.
+Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.2 / high (needs Claude Code 2.1.321). When an attempt falls short, go one rung up with a new focused task: Opus 5.5 / high → Opus 5.5 / xhigh → Fable 5.2 / high.
 ```bash
 coord task add ... --tier complex | --model claude-opus-5-5 --effort high
 coord task set <task> --effort xhigh --reason "..."        # before launch (or applies at next relaunch)
 coord relaunch <task> --model claude-opus-5-5 --effort high --stop --reason "..."  # same session, new model
 ```
-A relaunch onto another model keeps the session but drops a Fable session's earlier reasoning; to change models, prefer `coord escalate`.
+A relaunch onto another model keeps the session but drops a Fable session's earlier reasoning; to change models, prefer a new focused task. On some plans, the first Fable use needs your one-time usage-credit consent (`/model fable` in any session); until then a Fable worker stops at startup and `coord launch` reports it.
 `--model` takes a full id, an id without the `claude-` prefix (`opus-5-5`) or an alias (`opus`, `sonnet`, `fable`, `haiku`); the full id is what is stored and verified.
 Every worker gets `--model`, `--effort`, `CLAUDE_CODE_EFFORT_LEVEL` (highest precedence), and `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`.
 Workers also get `--disallowedTools` denying coordinator-only `coord` subcommands, `herdr`, and edits to `registry.json`, so worker management stays with the coordinator. This is enforced by Claude permissions; it is not an OS sandbox.
@@ -147,14 +147,6 @@ Checks: `claude plugin validate plugins/coord-ui` and `claude plugin test plugin
 A `Stop` check never fires twice in a row (`stop_hook_active`), and a hook that fails prints a note and exits 0, so it cannot break a session. The role comes from `COORD_ROLE` (set by `coord-coordinator` and `coord launch`); without it, the session `coord coordinator` recorded counts as the coordinator. To cover a coordinator resumed without the launcher, add the same two commands (`coord hook session-start`, `coord hook stop`) to the hooks in your `~/.claude/settings.json`: every other session gets no output from them.
 
 Check: `claude plugin validate plugins/coord-hooks`.
-
-## Escalate a hard question
-```bash
-coord escalate <task> --question "..." --context "what was tried / completed"   # read-only, next rung up
-coord escalate <task> --tier exceptional --question "..."                       # straight to Fable 5.2 / high
-coord launch <escalation-task>
-```
-With no `--tier/--model/--effort`, the escalation takes the next rung above what the task has run on (its own model/effort and earlier escalations): complex tier (Opus 5.5 / high), then Opus 5.5 / xhigh, then exceptional (Fable 5.2 / high). Then feed the answer back with `coord prompt <task> "..."` instead of restarting the work. On some plans, the first Fable use needs your one-time usage-credit consent (`/model fable` in any session); until then a Fable worker stops at startup and `coord launch` reports it.
 
 ## Redirect, cancel, close, resume
 ```bash

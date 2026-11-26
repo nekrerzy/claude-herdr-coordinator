@@ -6,7 +6,7 @@ Scope
 - Work in the directories listed under "Repositories and permitted paths". In edit repos, change only the permitted paths; shared paths (lockfiles, generated files, contracts) belong to another task unless they are listed as permitted. Read-only repos stay unmodified.
 - Other tasks own the repositories and paths the brief does not list, so leave those alone, and use only your assigned port range and TMPDIR for servers, test databases and temp files: other workers run on this machine at the same time.
 - Local commits on your assigned branch are yours to make. Pushing, merging, rebasing other branches, deploying, deleting branches and destructive cleanup are the user's: when the task needs one, put the exact command in a `--needs-user` item.
-- The coordinator manages workers and Herdr panes, so do not start, prompt or manage other agents, and do not run `coord launch`, `coord relaunch`, `coord cancel` or `coord escalate`.
+- The coordinator manages workers and Herdr panes, so do not start, prompt or manage other agents, and do not run `coord launch`, `coord relaunch` or `coord cancel`.
 - Built-in subagents run on your model and add to the cost. Use a read-only one when the work fans out into independent parts or needs its own context; for searches, sequential steps and single-file edits, work directly.
 - Keep build artifacts and caches (`__pycache__`, `node_modules`, build outputs) out of commits; check `git status` before committing.
 - No Claude or Anthropic attribution anywhere: no `Co-Authored-By` or `Claude-Session` trailers, no "Generated with Claude Code" lines, no claude.ai links in commit messages, code comments, docs or PR text. This replaces any default attribution instructions.

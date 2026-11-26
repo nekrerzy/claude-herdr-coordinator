@@ -80,7 +80,6 @@ WORKER_DENY = [
     "Bash(coord kick *)",
     "Bash(coord cancel *)",
     "Bash(coord close *)",
-    "Bash(coord escalate *)",
     "Bash(coord prompt *)",
     "Bash(coord set *)",
     "Bash(coord task *)",
@@ -682,7 +681,7 @@ def next_action(reg: dict, task: dict, live: str, report: dict) -> str:
     if s == "running":
         return "wait (watcher will notify)"
     if s == "failed":
-        return "decide: relaunch, escalate, or cancel"
+        return "decide: relaunch (optionally on another model) or cancel"
     if s == "validated":
         return "integrate / cleanup"
     return "-"
@@ -1397,101 +1396,6 @@ def cmd_relaunch(args: argparse.Namespace) -> None:
             f"{task_dir(tid) / 'progress.md'}; do not repeat completed work. Continue the task. " + (args.message or "")
         )
         start_worker(tid, resume=resume, kickoff=kickoff)
-
-
-def escalation_rung(policy: dict, parent: dict) -> dict:
-    """Next rung above what the parent has run on: complex tier, then its model at xhigh, then exceptional."""
-    cx, exc = policy["tiers"]["complex"], policy["tiers"]["exceptional"]
-
-    def rank(effort: str) -> int:
-        return EFFORTS.index(effort) if effort in EFFORTS else -1
-
-    def rung(model: str, effort: str) -> int:
-        if model == exc["model"]:
-            return 2
-        if model == cx["model"] and rank(effort) >= rank("xhigh"):
-            return 1
-        if model == cx["model"] and rank(effort) >= rank(cx["effort"]):
-            return 0
-        return -1
-
-    tried = [(parent["model"], parent["effort"])] + [tuple(e["to"]) for e in parent.get("escalations", [])]
-    nxt = min(max(rung(m, e) for m, e in tried) + 1, 2)
-    tier, effort = [("complex", None), ("complex", "xhigh"), ("exceptional", None)][nxt]
-    sel = resolve_model(policy, tier, None, effort)
-    sel["source"] = f"ladder:{sel['tier']}/{sel['effort']}"
-    return sel
-
-
-def cmd_escalate(args: argparse.Namespace) -> None:
-    """Create a bounded escalation task with a focused question, one rung up the escalation ladder."""
-    guard_not_worker()
-    policy = load_policy()
-    if args.tier or args.model or args.effort:
-        sel = resolve_model(policy, args.tier or "exceptional", args.model, args.effort)
-    else:
-        sel = escalation_rung(policy, get_task(load_registry(), args.task))
-    with registry_edit() as reg:
-        parent = get_task(reg, args.task)
-        pid = parent["id"]
-        d = task_dir(pid)
-        reg["seq"] += 1
-        seq = reg["seq"]
-        tid = f"t{seq:03d}-esc-{slugify(parent['title'], 14)}"
-        repos = []
-        for r in parent["repos"]:
-            wt = next((w["worktree"] for w in parent.get("worktrees", []) if w["repo"] == r["repo"]), None)
-            repos.append({"repo": r["repo"], "mode": "read", "path": wt or reg["repos"][r["repo"]]["path"]})
-        context = (
-            f"Escalated from task {pid} ({parent['model']}/{parent['effort']}). Prior evidence: brief "
-            f"{d / 'brief.md'}, progress {d / 'progress.md'}, result {d / 'result.md'} (some may not "
-            "exist). Read them first and do not repeat completed work.\n\n" + (args.context or "")
-        )
-        task = {
-            "id": tid,
-            "seq": seq,
-            "title": f"Escalation for {pid}",
-            "initiative": parent.get("initiative"),
-            "objective": args.question,
-            "acceptance": args.accept
-            or [
-                "A direct answer to the question with supporting evidence (file:line, command output)",
-                "Explicit confidence and what would change the conclusion",
-            ],
-            "context": context,
-            "constraints": ["Read-only analysis: do not modify any repository."],
-            "validation": [],
-            "brief_extra": "",
-            "repos": repos,
-            "paths": [],
-            "depends_on": [],
-            "permission_mode": parent.get("permission_mode"),
-            "port_base": policy["port_base"] + (seq % 1000) * policy["port_block"],
-            "escalation_of": pid,
-            "escalations": [],
-            "worker": None,
-            "worker_history": [],
-            "validation_evidence": [],
-            "created": now_iso(),
-            "tier": sel["tier"],
-            "model": sel["model"],
-            "effort": sel["effort"],
-            "model_source": sel["source"],
-        }
-        set_state(task, "planned", f"escalation of {pid}")
-        reg["tasks"][tid] = task
-        parent["escalations"].append(
-            {
-                "ts": now_iso(),
-                "from": (parent["model"], parent["effort"]),
-                "to": (sel["model"], sel["effort"]),
-                "child": tid,
-                "reason": args.question,
-            }
-        )
-    task_dir(tid).mkdir(parents=True, exist_ok=True)
-    log_event("escalated", pid, args.question, child=tid)
-    print(f"{tid}: escalation of {pid} -> {sel['model']}/{sel['effort']}. Launch with `coord launch {tid}`.")
 
 
 def cmd_prompt(args: argparse.Namespace) -> None:
@@ -3722,19 +3626,6 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--fresh", action="store_true", help="start a new session instead of resuming")
     rl.add_argument("--allow-overlap", action="store_true")
     rl.set_defaults(fn=cmd_relaunch)
-
-    es = sub.add_parser(
-        "escalate",
-        help="create a focused escalation task, one rung up: complex tier, its model at xhigh, then exceptional",
-    )
-    es.add_argument("task")
-    es.add_argument("--question", required=True)
-    es.add_argument("--context", help="what was tried / completed (do not repeat)")
-    es.add_argument("--accept", action="append")
-    es.add_argument("--tier", help="skip the ladder (with only --model/--effort: exceptional)")
-    es.add_argument("--model")
-    es.add_argument("--effort")
-    es.set_defaults(fn=cmd_escalate)
 
     pr = sub.add_parser("prompt", help="redirect a live worker")
     pr.add_argument("task")

@@ -742,26 +742,6 @@ def test_verify_reports_safety_fallback_not_mismatch(coord):
     assert coord.verify_verdict(task, coord.observe_session("missing")) == "UNVERIFIED (no turn yet)"
 
 
-def test_escalate_climbs_the_ladder(coord, capsys):
-    run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
-    run(coord, "task", "add", "--title", "hard", "--repo", "r", "--tier", "complex")
-    run(coord, "task", "add", "--title", "easy", "--repo", "r")
-
-    def escalate(*extra):
-        run(coord, "escalate", *extra, "--question", "why?")
-        reg = coord.load_registry()
-        child = reg["tasks"][f"t{reg['seq']:03d}-esc-" + reg["tasks"][extra[0]]["title"]]
-        return child["model"], child["effort"], child["model_source"]
-
-    assert escalate("t001-hard") == ("claude-opus-5-5", "xhigh", "ladder:complex/xhigh")
-    assert escalate("t001-hard") == ("claude-fable-5-2", "high", "ladder:exceptional/high")
-    assert escalate("t001-hard") == ("claude-fable-5-2", "high", "ladder:exceptional/high")  # top rung
-    assert escalate("t002-easy") == ("claude-opus-5-5", "high", "ladder:complex/high")  # routine parent
-    assert escalate("t002-easy", "--tier", "exceptional") == ("claude-fable-5-2", "high", "tier:exceptional")
-    assert escalate("t002-easy", "--effort", "max") == ("claude-fable-5-2", "max", "override")
-    assert "-> claude-fable-5-2/max" in capsys.readouterr().out
-
-
 def test_ownership_line_in_brief(coord):
     run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
     run(coord, "task", "add", "--title", "x", "--repo", "r", "--ownership", "minimal diff; the user owns this code")
