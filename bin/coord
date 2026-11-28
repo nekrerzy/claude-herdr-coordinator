@@ -105,6 +105,7 @@ STREAM_SECTIONS = ("next", "state", "decisions", "facts", "log")  # ledger.md or
 STREAM_REPLACE = ("next", "state")  # the others append a dated bullet
 TRUST_RE = re.compile(r"do you trust|trust (the files in )?this folder|yes, i trust", re.IGNORECASE)
 ADD_DIR_RE = re.compile(r"adding a new directory", re.IGNORECASE)  # the --add-dir dialog for an untrusted folder
+ADD_DIR_PATH_RE = re.compile(r"adding a new directory:\s*\n\s*(/\S+)", re.IGNORECASE)  # the folder it names
 
 DEFAULT_POLICY: dict[str, Any] = {
     "max_active_workers": 10,
@@ -1076,10 +1077,22 @@ def start_failure_hint(tid: str, pane: str) -> str:
         screen = ""
     then = f"then run `coord kick {tid}` (do not relaunch)"
     if ADD_DIR_RE.search(screen):
+        found = ADD_DIR_PATH_RE.search(screen)
+        folder = Path(found.group(1)) if found else task_dir(tid)
+        if folder == HOME / "tasks" or HOME / "tasks" in folder.parents:
+            lasting = (
+                f"To end this for every task, the user runs `claude` once in {HOME / 'tasks'} and accepts the trust "
+                "dialog there (it covers every task folder below it; `coord doctor` checks it)."
+            )
+        else:
+            lasting = (
+                f"{folder} is not trusted in Claude Code yet. To end this for every task that reads it, the user "
+                f"runs `claude` once in {folder} and accepts the trust dialog there (`coord doctor` checks "
+                "registered repos)."
+            )
         return (
-            f'It is at Claude Code\'s "Adding a new directory" dialog for {task_dir(tid)}. The user answers it in tab '
-            f"{tid}; {then}. To end this for every task, the user runs `claude` once in {HOME / 'tasks'} and accepts "
-            "the trust dialog there (it covers every task folder below it; `coord doctor` checks it)."
+            f'It is at Claude Code\'s "Adding a new directory" dialog for {folder}. The user answers it in tab '
+            f"{tid}; {then}. {lasting}"
         )
     if TRUST_RE.search(screen):
         return f"It is at the folder-trust dialog for the repository. The user answers it in tab {tid}; {then}."
@@ -1089,11 +1102,13 @@ def start_failure_hint(tid: str, pane: str) -> str:
     )
 
 
-def folder_trusted(path: Path) -> bool | None:
-    """Whether Claude Code records `path` or a folder above it as trusted; None if its records cannot be read."""
+def folder_trusted(path: Path, exact: bool = False) -> bool | None:
+    """Whether Claude Code records `path` (or, unless `exact`, a folder above it) as trusted; None if its records
+    cannot be read. A git repo added with --add-dir needs its own record: trust of a folder above it is not enough."""
     try:
         projects = json.loads(CLAUDE_JSON.read_text())["projects"]
-        return any((projects.get(str(p)) or {}).get("hasTrustDialogAccepted") for p in (path, *path.parents))
+        folders = (path,) if exact else (path, *path.parents)
+        return any((projects.get(str(p)) or {}).get("hasTrustDialogAccepted") for p in folders)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -2684,6 +2699,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                 ),
             )
         )
+        if is_git and folder_trusted(path, exact=True) is False:
+            checks.append(
+                (
+                    "warn",
+                    f"repo {r['name']} trust",
+                    f"{path} is not trusted in Claude Code, so a launch that adds it stops at the "
+                    '"Adding a new directory" dialog; run `claude` once there and accept the trust dialog',
+                )
+            )
         for ins in r.get("instructions", []):
             if not Path(ins).exists():
                 checks.append(("warn", f"repo {r['name']}", f"instruction file missing: {ins}"))

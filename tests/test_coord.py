@@ -1264,7 +1264,11 @@ def test_launch_names_the_startup_dialog_and_the_lasting_fix(coord, monkeypatch,
     monkeypatch.setattr(coord.time, "sleep", lambda s: None)
     run(coord, "repo", "add", "r", str(make_repo(coord.tmp / "repo")))
     for tid, screen, expected in (
-        ("a", ADD_DIR_SCREEN, f"runs `claude` once in {coord.HOME / 'tasks'}"),
+        (
+            "a",
+            ADD_DIR_SCREEN.replace("/x/tasks/t", str(coord.HOME / "tasks" / "a")),
+            f"runs `claude` once in {coord.HOME / 'tasks'}",
+        ),
         ("b", "Do you trust the files in this folder?", "folder-trust dialog for the repository"),
         ("c", "something else", "coord peek c"),
     ):
@@ -1275,6 +1279,26 @@ def test_launch_names_the_startup_dialog_and_the_lasting_fix(coord, monkeypatch,
         err = capsys.readouterr().err
         assert "agent_not_ready" in err and expected in err and f"coord kick {tid}" in err
         assert coord.load_registry()["tasks"][tid]["state"] == "blocked"
+
+
+def test_add_dir_hint_names_the_folder_on_screen(coord, monkeypatch):
+    repo = "/x/repos/untrusted"
+    screen = f"Adding a new directory:\n {repo}\n\n This session hasn't worked here before.\n"
+    monkeypatch.setattr(coord, "herdr", lambda *a, **k: screen)
+    hint = coord.start_failure_hint("t", "p1")
+    assert f"dialog for {repo}." in hint and f"`claude` once in {repo}" in hint
+    assert str(coord.HOME / "tasks") not in hint
+
+
+def test_doctor_warns_when_a_registered_repo_is_not_trusted(coord, capsys):
+    path = make_repo(coord.tmp / "repo")
+    run(coord, "repo", "add", "r", str(path))
+    coord.CLAUDE_JSON.write_text(json.dumps({"projects": {str(path.parent): {"hasTrustDialogAccepted": True}}}))
+    coord.main(["doctor"])
+    assert "warn  repo r trust" in capsys.readouterr().out  # a trusted folder above a repo is not enough
+    coord.CLAUDE_JSON.write_text(json.dumps({"projects": {str(path): {"hasTrustDialogAccepted": True}}}))
+    coord.main(["doctor"])
+    assert "repo r trust" not in capsys.readouterr().out
 
 
 def test_doctor_warns_when_the_task_folder_is_not_trusted(coord, capsys):
