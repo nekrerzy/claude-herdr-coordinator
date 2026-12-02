@@ -1,0 +1,76 @@
+{
+  "projects": {
+    "map": {
+      "description": "Bain MAP / BAP platform work",
+      "writes": [
+        "map-iac",
+        "nomos",
+        "platon",
+        "bap-docs",
+        "bap-examples",
+        "andromeda-dev",
+        "andromeda-prod",
+        "bap",
+        "mcp-template",
+        "agent-registry",
+        "bap-project-template",
+        "repo-intel"
+      ],
+      "streams": ["obo", "map", "bap-v1", "bap-docs", "bap-registry", "andromeda"],
+      "keywords": ["bain", "bap", "nomos", "platon", "portkey", "aks", "azure", "entra", "teleport", "mcp", "andromeda"]
+    },
+    "despacho": {
+      "description": "Personal AWS project: the diaspora deputy online office",
+      "writes": ["diaspora-sv", "tramites"],
+      "streams": ["personal"],
+      "keywords": ["despacho", "diaspora", "aws"]
+    },
+    "lactolac": {
+      "description": "Lactolac SAP sandbox",
+      "writes": ["lactolac-sap"],
+      "streams": ["lactolac-sap"],
+      "keywords": ["lactolac", "sap"]
+    },
+    "coord": {
+      "description": "The coord toolkit itself",
+      "writes": ["ai-pro"],
+      "streams": ["coord"],
+      "keywords": ["coord", "herdr", "coordinator"]
+    }
+  },
+  "tasks": {},
+  "todos": {},
+  "files": [
+    ["notes/despacho-*", "despacho"],
+    ["notes/make_aws_diagram.py", "despacho"],
+    ["notes/rds-ca", "despacho"],
+    ["*/coord-*", "coord"],
+    ["lead-rules.md", "coord"],
+    ["inputs/*", "map"],
+    ["briefs/*", "map"],
+    ["agent-registry-spec.md", "map"],
+    ["runbook-bap-rollout.md", "map"],
+    ["notes/a365-*", "map"],
+    ["notes/agent*", "map"],
+    ["notes/aks-*", "map"],
+    ["notes/bap-*", "map"],
+    ["notes/dd-*", "map"],
+    ["notes/deploy-*", "map"],
+    ["notes/docs-*", "map"],
+    ["notes/entra-*", "map"],
+    ["notes/ing-*", "map"],
+    ["notes/kagent-*", "map"],
+    ["notes/map-*", "map"],
+    ["notes/mcp-*", "map"],
+    ["notes/obo-*", "map"],
+    ["notes/platon-*", "map"],
+    ["notes/portkey-*", "map"],
+    ["notes/prod-*", "map"],
+    ["notes/promote-*", "map"],
+    ["notes/public-*", "map"],
+    ["notes/tf-*", "map"],
+    ["notes/waf-*", "map"]
+  ],
+  "memory": {},
+  "memory_dir": "~/.claude/projects/-home-backslash-Projects-local-AI-PRO/memory"
+}

@@ -51,6 +51,15 @@ elif args == ["--version"]:
     print("herdr 0.9.1")
 elif args[:2] == ["notification", "show"]:
     print(json.dumps({"result": {"shown": False}}))
+elif args[:2] == ["workspace", "list"]:
+    print(json.dumps({"result": {"workspaces": state.get("workspaces", [])}}))
+elif args[:2] == ["workspace", "create"]:
+    n = sum(1 for _ in open(os.environ["FAKE_HERDR_STATE"] + ".calls"))
+    ws = {"workspace_id": f"w{n}", "label": args[args.index("--label") + 1] if "--label" in args else None}
+    res = {"workspace": ws, "tab": {"tab_id": f"w{n}:t1"}, "root_pane": {"pane_id": f"w{n}:p1"}}
+    print(json.dumps({"result": res}))
+elif args[:2] == ["workspace", "focus"]:
+    print(json.dumps({"result": {}}))
 else:
     err("unsupported_in_fake")
 """
