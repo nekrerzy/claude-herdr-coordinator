@@ -1112,39 +1112,6 @@ def cmd_task_add(args: argparse.Namespace) -> None:
     print(f"{tid}  {sel['model']} / {sel['effort']} ({task['model_source']}){engine}")
 
 
-def cmd_task_set(args: argparse.Namespace) -> None:
-    """Override model/effort/tier (next launch) or point a read-only repo at another checkout."""
-    guard_not_worker()
-    policy = load_policy()
-    with registry_edit() as reg:
-        task = get_task(reg, args.task)
-        for spec in args.read_path or []:
-            name, _, path = spec.partition("=")
-            entry = next((r for r in task["repos"] if r["repo"] == name and r["mode"] == "read"), None)
-            if not entry or not Path(path).expanduser().is_dir():
-                raise CoordError(f"--read-path {spec!r}: needs a read-only repo of this task and an existing dir")
-            entry["path"] = str(Path(path).expanduser().resolve())
-            print(f"{task['id']}: {name} (read-only) -> {entry['path']}")
-        if not (args.tier or args.model or args.effort):
-            return
-        engine = task_engine(task)
-        sel = resolve_model(policy, args.tier or task["tier"], args.model, args.effort, engine)
-        if not (args.model or args.effort):
-            sel = resolve_model(policy, sel["tier"], None, None, engine)
-        before = (task["model"], task["effort"])
-        task.update(tier=sel["tier"], model=sel["model"], effort=sel["effort"], model_source=sel["source"])
-        task["escalations"].append(
-            {
-                "ts": now_iso(),
-                "from": before,
-                "to": (sel["model"], sel["effort"]),
-                "reason": args.reason or "override",
-                "applied": "next launch",
-            }
-        )
-    print(f"{task['id']}: {before[0]}/{before[1]} -> {sel['model']}/{sel['effort']} (applies at next launch/relaunch)")
-
-
 def plan_repos(reg: dict, task: dict, policy: dict) -> list[dict]:
     root = worktree_root(policy)
     plan = []
@@ -4792,16 +4759,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="claude (default) or agy: Gemini through agy, for read-only research (needs --readonly)",
     )
     ta.set_defaults(fn=cmd_task_add)
-    ts = t.add_parser("set", help="override model/effort/tier for the next launch")
-    ts.add_argument("task")
-    ts.add_argument("--tier")
-    ts.add_argument("--model")
-    ts.add_argument("--effort")
-    ts.add_argument("--reason")
-    ts.add_argument(
-        "--read-path", action="append", help="REPO=PATH for a read-only repo (e.g. another task's worktree)"
-    )
-    ts.set_defaults(fn=cmd_task_set)
 
     la = sub.add_parser("launch", help="start a worker for a planned task")
     la.add_argument("task")

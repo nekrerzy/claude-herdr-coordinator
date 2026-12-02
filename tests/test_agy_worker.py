@@ -146,9 +146,6 @@ def test_agy_model_overrides_are_checked(agy, capsys):
     ):
         assert agy.main(["task", "add", "--title", "y", "--repo", "r", "--readonly", "--engine", "agy", *extra]) == 1
         assert err in capsys.readouterr().err
-    run(agy, "task", "set", "a2", "--tier", "exceptional")  # a tier change keeps the engine's own tiers
-    assert agy.load_registry()["tasks"]["a2"]["model"] == "gemini-4-neon"
-    assert agy.load_registry()["tasks"]["a2"]["effort"] == "xhigh"
 
 
 # ------------------------------------------------------------------ launch

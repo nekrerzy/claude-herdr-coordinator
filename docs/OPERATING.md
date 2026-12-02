@@ -164,7 +164,7 @@ coord status --stream <name>; coord todo list --stream <name>   # todo list pref
 Tiers in `policy.json`: routine = Sonnet 5.5 / medium, complex = Opus 5.5 / high, exceptional = Fable 5.2 / high (needs Claude Code 2.1.321). When an attempt falls short, go one rung up with a new focused task: Opus 5.5 / high → Opus 5.5 / xhigh → Fable 5.2 / high.
 ```bash
 coord task add ... --tier complex | --model claude-opus-5-5 --effort high
-coord task set <task> --effort xhigh --reason "..."        # before launch (or applies at next relaunch)
+coord task add ... --tier complex --effort medium            # well-specified builds: Opus 5.5 / medium
 coord relaunch <task> --model claude-opus-5-5 --effort high --stop --reason "..."  # same session, new model
 ```
 A relaunch onto another model keeps the session but drops a Fable session's earlier reasoning; to change models, prefer a new focused task. On some plans, the first Fable use needs your one-time usage-credit consent (`/model fable` in any session); until then a Fable worker stops at startup and `coord launch` reports it.

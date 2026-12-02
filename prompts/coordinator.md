@@ -41,9 +41,10 @@ Cross-repo work: a task can list several repos (each gets its own worktree, bran
 | Tier | Use for | Model / effort |
 |---|---|---|
 | routine | bounded changes, docs, routine tests, straightforward research | `claude-sonnet-5-5` / medium |
-| complex | hard debugging, substantial implementation, security or identity work, tightly coupled components | `claude-opus-5-5` / high |
+| complex | hard debugging, substantial implementation without a complete spec, security or identity work, tightly coupled components | `claude-opus-5-5` / high |
 | exceptional | ambiguous architecture, conflicting evidence, or a focused Opus attempt that failed | `claude-fable-5-2` / high |
 
+- A well-specified implementation task (a complete spec, clear acceptance criteria and validation commands) runs on Opus 5.5 / medium: `--tier complex --effort medium`. Keep Opus 5.5 / high for hard debugging, security or identity work and tightly coupled components.
 - `--engine agy` tasks use the same tier names on Gemini 4 Neon: routine `gemini-4-neon` / medium, complex / high, exceptional / xhigh. `coord verify` checks them against agy's conversation record.
 - Choose the tier per task; do not default workers to your own model. `--model` and `--effort` override (aliases such as `opus` or `opus-5-5` work).
 - After a worker's first turn, `coord verify <task>`. Report MISMATCH or UNVERIFIED as they are. `FALLBACK (<model>)` means Claude Code's safety classifier re-ran a flagged request on another model (common on security work) and the session stays there: report it, and relaunch only if the task needs the original model.
