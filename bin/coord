@@ -2008,6 +2008,41 @@ def clone_for_review(w: dict, dest: Path) -> dict:
     }
 
 
+def prepare_clone(clone: Path, log: Path) -> str | None:
+    """Install a clone's locked dependencies before the sandbox, which has no network and a read-only home.
+
+    Only uv projects (pyproject.toml + uv.lock): `uv sync --frozen` installs exactly the lockfile into the clone's
+    .venv, outside the sandbox. The reviewer then runs uv offline (review_env). Returns a line for REVIEW.md.
+    """
+    if not ((clone / "pyproject.toml").is_file() and (clone / "uv.lock").is_file()):
+        return None
+    if not shutil.which("uv"):
+        return "uv.lock found but uv is not on PATH: dependencies were not installed"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COORD_", "VIRTUAL_ENV", "UV_PROJECT"))}
+    with open(log, "w") as fh:
+        try:
+            rc = subprocess.run(
+                ["uv", "sync", "--frozen"],
+                cwd=clone,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                timeout=600,
+            ).returncode
+        except subprocess.TimeoutExpired:
+            rc = "timeout"
+    tail = " | ".join(log.read_text(errors="replace").strip().splitlines()[-3:])[:300]
+    if rc == 0:
+        return "`uv sync --frozen` installed the locked dependencies into `.venv` (uv runs offline here)"
+    return f"`uv sync --frozen` failed ({rc}): {tail}; validation commands using uv may fail for that reason"
+
+
+def review_env(ws: Path) -> dict[str, str]:
+    """Environment for the reviewer's commands: uv offline, with a writable cache inside the workspace."""
+    return {"UV_OFFLINE": "1", "UV_CACHE_DIR": str(ws / ".uv-cache")}
+
+
 def review_prompt(task: dict, repos: list[dict]) -> str:
     """REVIEW.md: everything the reviewer knows. Paths are relative to its folder (the agy/claude cwd)."""
     first = Path(repos[0]["clone"]).name
@@ -2048,7 +2083,14 @@ def review_prompt(task: dict, repos: list[dict]) -> str:
             lines.append(
                 f"  The worker left {r['uncommitted_paths']} uncommitted path(s); they are not part of this review."
             )
+        if r.get("prepared"):
+            lines.append(f"  Environment: {r['prepared']}.")
     lines += [
+        "",
+        "## Environment",
+        "- The sandbox has no network and a read-only home; coord installed locked dependencies beforehand (see",
+        "  each clone above). Run the validation commands exactly as written. If one fails only because of the",
+        "  environment, report that run as it is; you may add a second, labelled run that works around it.",
         "",
         "## Rules",
         "- Work only inside this folder. Do not push, do not use the network, and do not run cloud or cluster CLIs,",
@@ -2206,7 +2248,7 @@ def agy_attempt(ctx: dict, conversation: str | None, prompt: str, n: int) -> dic
     log, err = ctx["run_dir"] / f"agy-{n}.jsonl", ctx["run_dir"] / f"agy-{n}.err"
     minutes = ctx["minutes"]
     cmd = agy_command(ctx["agy_model"], ctx["model_schema"], ctx["agy_settings"], minutes, prompt, conversation)
-    env = {**os.environ, "TMPDIR": str(ctx["ws"] / ".tmp")}
+    env = {**os.environ, **review_env(ctx["ws"]), "TMPDIR": str(ctx["ws"] / ".tmp")}
     started = time.time()
     try:
         rc, killed = stream_run(cmd, ctx["ws"], env, log, err, minutes * 60 + 120, agy_note)
@@ -2280,7 +2322,8 @@ def run_claude_review(ctx: dict, reason: str) -> dict:
     session = str(uuid.uuid4())
     cmd = claude_command(model, effort, ctx["schema_model"], ctx["claude_settings"], session, ctx["tid"])
     # Claude Code's sandbox binds Unix sockets under TMPDIR; a long TMPDIR path makes it fail to start.
-    env = {**os.environ, "TMPDIR": "/tmp", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1", "CLAUDE_CODE_EFFORT_LEVEL": effort}
+    env = {**os.environ, **review_env(ctx["ws"]), "TMPDIR": "/tmp", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"}
+    env["CLAUDE_CODE_EFFORT_LEVEL"] = effort
     env.pop("COORD_ROLE", None)
     log, err = ctx["run_dir"] / "claude.jsonl", ctx["run_dir"] / "claude.err"
     started = time.time()
@@ -2320,6 +2363,10 @@ def review_run(task: dict, run_id: str, policy: dict, keep: bool = False) -> dic
     before = {w["worktree"]: worktree_state(w["worktree"]) for w in task["worktrees"] if Path(w["worktree"]).is_dir()}
     try:
         repos = [clone_for_review(w, ws / w["repo"]) for w in task["worktrees"]]
+        for r in repos:
+            r["prepared"] = prepare_clone(Path(r["clone"]), run_dir / f"prepare-{r['repo']}.log")
+            if r["prepared"]:
+                print(f"{r['repo']}: {r['prepared']}", flush=True)
         for name, src in (("WORKER_RESULT.md", d / "result.md"), ("WORKER_BRIEF.md", d / "brief.md")):
             (ws / name).write_text(src.read_text() if src.exists() else f"({src} does not exist)\n")
         prompt = review_prompt(task, repos)
@@ -2360,7 +2407,7 @@ def review_run(task: dict, run_id: str, policy: dict, keep: bool = False) -> dic
         task=tid,
         run_id=run_id,
         created=now_iso(),
-        reviewed=[{k: v for k, v in r.items() if k != "clone"} for r in repos],
+        reviewed=[{k: v for k, v in r.items() if k not in ("clone", "prepared")} for r in repos],
     )
     errors = schema_errors(rec, review_schema())
     if errors:
@@ -2445,6 +2492,20 @@ def print_review(rec: dict) -> None:
     print(f"coord set {tid} {state} --evidence {evidence}")
 
 
+@contextmanager
+def review_lock(tid: str) -> Iterator[None]:
+    """One review per task at a time; a second one fails at once instead of waiting."""
+    lock = locked(task_dir(tid) / ".review.lock", blocking=False)
+    try:
+        lock.__enter__()
+    except CoordError as exc:
+        raise CoordError(f"another review of {tid} is running ({exc})") from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
 def cmd_review(args: argparse.Namespace) -> None:
     """Evidence review of a task's branch by agy (Claude fallback), in a Herdr tab or inline."""
     guard_not_worker()
@@ -2461,17 +2522,18 @@ def cmd_review(args: argparse.Namespace) -> None:
         if not args.inline:
             print("not inside Herdr: running the review here")
         done = task_dir(tid) / "review" / run_id / "done.json"
-        with locked(task_dir(tid) / ".review.lock", blocking=False):
-            try:
+        try:  # done.json is written on every outcome, a busy lock included: a waiting tab-mode run reads it
+            with review_lock(tid):
                 rec = review_run(task, run_id, policy, keep=args.keep_scratch)
-                atomic_write(done, json.dumps({"ok": True}) + "\n")
-            except BaseException as exc:
-                msg = str(exc) or type(exc).__name__
-                done.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write(done, json.dumps({"ok": False, "error": msg}) + "\n")
-                raise
+        except BaseException as exc:
+            done.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(done, json.dumps({"ok": False, "error": str(exc) or type(exc).__name__}) + "\n")
+            raise
+        atomic_write(done, json.dumps({"ok": True}) + "\n")
         print_review(rec)
         return
+    with review_lock(tid):  # fail here, before a tab is opened, when another review of the task is running
+        pass
     env = {"COORD_HOME": str(HOME)}
     for var in ("PATH", "COORD_REVIEW_ROOT", "COORD_AGY_DIR"):  # the tab's shell may still change PATH: see docs
         if os.environ.get(var):
@@ -2483,21 +2545,32 @@ def cmd_review(args: argparse.Namespace) -> None:
     inner = [str(TOOL_DIR / "bin" / "coord"), "review", tid, "--inline", "--run", run_id]
     if args.keep_scratch:
         inner.append("--keep-scratch")
-    herdr("pane", "run", pane, shlex.join(inner))
+    run_dir = task_dir(tid) / "review" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    done, exited = run_dir / "done.json", run_dir / "exit-code"
+    # sh records the exit code even when coord dies before writing done.json (crash, not found, killed)
+    herdr("pane", "run", pane, shlex.join(["sh", "-c", '"$@"; echo $? > "$0"', str(exited), *inner]))
     print(f"review {tid} running in Herdr tab review-{tid} (pane {pane}), run {run_id}; waiting", flush=True)
-    done = task_dir(tid) / "review" / run_id / "done.json"
     minutes = float((policy.get("review") or {}).get("timeout_minutes") or 40)
     deadline = time.time() + (2 * minutes + 15) * 60  # agy, then possibly the Claude fallback
+    where = f"tab review-{tid} (pane {pane})"
+    manual = "the manual fallback is a sub-agent review (prompts/coordinator.md, Review), or rerun with --inline"
+    polls = 0
     while not done.exists():
+        if exited.exists():
+            time.sleep(1)  # done.json is written before the shell records the exit code
+            if not done.exists():
+                code = exited.read_text().strip() or "?"
+                raise CoordError(f"review of {tid} exited (code {code}) without a result; see {where}; {manual}")
         if time.time() > deadline:
-            raise CoordError(f"review of {tid} did not finish; tab review-{tid} (pane {pane}) left open")
+            raise CoordError(f"review of {tid} did not finish in time; {where} left open; {manual}")
+        polls += 1
+        if polls % 10 == 0 and not pane_exists(pane) and not done.exists():
+            raise CoordError(f"review of {tid}: {where} is gone and no result was written; {manual}")
         time.sleep(3)
     status = read_json(done, {}) or {}
     if not status.get("ok"):
-        raise CoordError(
-            f"review of {tid} failed: {status.get('error')}. Tab review-{tid} left open; the manual fallback is a "
-            "sub-agent review (prompts/coordinator.md, Review)"
-        )
+        raise CoordError(f"review of {tid} failed: {status.get('error')}. {where} left open; {manual}")
     if not args.keep_tab:
         try:
             herdr("tab", "close", tab)

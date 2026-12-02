@@ -29,7 +29,8 @@ import json, os, sys, uuid
 args = sys.argv[1:]
 log = os.environ["FAKE_REVIEW_LOG"]
 with open(log, "a") as fh:
-    fh.write(json.dumps({"tool": "agy", "args": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR")}) + "\n")
+    fh.write(json.dumps({"tool": "agy", "args": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR"),
+                         "uv": [os.environ.get("UV_OFFLINE"), os.environ.get("UV_CACHE_DIR")]}) + "\n")
 calls = sum(1 for line in open(log) if '"agy"' in line)
 modes = os.environ.get("FAKE_AGY_MODES", "ok").split(",")
 mode = modes[min(calls, len(modes)) - 1]
@@ -79,7 +80,8 @@ FAKE_CLAUDE = r"""#!PYTHON
 import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_REVIEW_LOG"], "a") as fh:
-    rec = {"tool": "claude", "args": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR")}
+    rec = {"tool": "claude", "args": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR"),
+           "uv": [os.environ.get("UV_OFFLINE"), os.environ.get("UV_CACHE_DIR")]}
     fh.write(json.dumps(rec) + "\n")
 model = args[args.index("--model") + 1]
 session = args[args.index("--session-id") + 1]
@@ -96,12 +98,23 @@ emit({"type": "result", "subtype": "success", "is_error": False, "session_id": s
       "structured_output": verdict})
 """
 
+FAKE_UV = r"""#!PYTHON
+import json, os, sys
+with open(os.environ["FAKE_REVIEW_LOG"], "a") as fh:
+    fh.write(json.dumps({"tool": "uv", "args": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+if os.environ.get("FAKE_UV_FAIL"):
+    print("error: Failed to download `pytest==9.1.1`")
+    sys.exit(2)
+os.makedirs(".venv", exist_ok=True)
+print("Installed 3 packages")
+"""
+
 
 def fakebin(tmp: Path, agy: bool = True) -> Path:
     """A PATH folder with the fakes (agy optional) plus git; nothing else, so the real CLIs are never reached."""
     path = tmp / ("fakebin" if agy else "fakebin-noagy")
     path.mkdir(exist_ok=True)
-    tools = {"claude": FAKE_CLAUDE, **({"agy": FAKE_AGY} if agy else {})}
+    tools = {"claude": FAKE_CLAUDE, "uv": FAKE_UV, **({"agy": FAKE_AGY} if agy else {})}
     for name, text in tools.items():
         (path / name).write_text(text.replace("PYTHON", sys.executable, 1))
         (path / name).chmod(0o755)
@@ -409,20 +422,30 @@ def test_ready_for_review_next_action_names_coord_review(rev):
 # -------------------------------------------------------- tab and guards
 
 
+def tab_runner(mod, real, inner=None):
+    """A fake `herdr` whose `pane run` does what the tab's shell would: run the inner coord, record its exit code."""
+
+    def fake(*args, **kw):
+        if args[:2] != ("pane", "run"):
+            return real(*args, **kw)
+        argv = shlex.split(args[3])
+        assert argv[:3] == ["sh", "-c", '"$@"; echo $? > "$0"']
+        exit_file, cmd = Path(argv[3]), argv[4:]
+        assert cmd[0] == str(mod.TOOL_DIR / "bin" / "coord") and "--inline" in cmd
+        rc = (inner or (lambda c: mod.main(c)))(cmd[1:])
+        if rc is not None:
+            exit_file.write_text(f"{rc}\n")
+        return {}
+
+    return fake
+
+
 def test_review_runs_in_a_herdr_tab_and_waits(rev, capsys, monkeypatch):
     real = rev.herdr
     monkeypatch.setattr(rev.time, "sleep", lambda s: None)
     monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
 
-    def fake(*args, **kw):
-        if args[:2] == ("pane", "run"):  # what the tab's shell would run, executed here
-            argv = shlex.split(args[3])
-            assert argv[0] == str(rev.TOOL_DIR / "bin" / "coord") and "--inline" in argv
-            assert rev.main(argv[1:]) == 0
-            return {}
-        return real(*args, **kw)
-
-    monkeypatch.setattr(rev, "herdr", fake)
+    monkeypatch.setattr(rev, "herdr", tab_runner(rev, real))
     capsys.readouterr()
     run(rev, "review", "rv", "--run", "tab1")
     out = capsys.readouterr().out
@@ -448,3 +471,86 @@ def test_one_review_at_a_time_and_task_without_worktree(rev, capsys):
     run(rev, "task", "add", "--id", "ro", "--title", "research", "--repo", "r", "--readonly")
     assert rev.main(["review", "ro", "--inline"]) == 1
     assert "has no worktree to review" in capsys.readouterr().err
+
+
+def test_tab_review_stops_waiting_when_the_command_dies_without_a_result(rev, capsys, monkeypatch):
+    monkeypatch.setattr(rev.time, "sleep", lambda s: None)
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    monkeypatch.setattr(rev, "herdr", tab_runner(rev, rev.herdr, inner=lambda argv: 1))  # dies before done.json
+    assert rev.main(["review", "rv", "--run", "dead1"]) == 1
+    err = capsys.readouterr().err
+    assert "exited (code 1) without a result" in err and "manual fallback" in err
+    assert not (rev.task_dir("rv") / "review.json").exists()
+
+
+def test_tab_review_reports_a_busy_lock_from_the_tab(rev, capsys, monkeypatch):
+    monkeypatch.setattr(rev.time, "sleep", lambda s: None)
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+
+    def busy(argv):  # another review takes the lock between the check and the tab's run
+        with rev.locked(rev.task_dir("rv") / ".review.lock"):
+            return rev.main(argv)
+
+    monkeypatch.setattr(rev, "herdr", tab_runner(rev, rev.herdr, inner=busy))
+    assert rev.main(["review", "rv", "--run", "busy1"]) == 1
+    assert "another review of rv is running" in capsys.readouterr().err
+    assert json.loads((rev.task_dir("rv") / "review" / "busy1" / "done.json").read_text())["ok"] is False
+
+
+def test_tab_review_fails_fast_when_locked_and_when_the_tab_is_gone(rev, capsys, monkeypatch):
+    monkeypatch.setattr(rev.time, "sleep", lambda s: None)
+    monkeypatch.setenv("HERDR_WORKSPACE_ID", "w1")
+    with rev.locked(rev.task_dir("rv") / ".review.lock"):
+        assert rev.main(["review", "rv", "--run", "locked1"]) == 1
+    assert "another review of rv is running" in capsys.readouterr().err
+    calls_file = Path(os.environ["FAKE_HERDR_STATE"] + ".calls")
+    assert not calls_file.exists() or '"tab", "create"' not in calls_file.read_text()  # no tab was opened
+    monkeypatch.setattr(rev, "herdr", tab_runner(rev, rev.herdr, inner=lambda argv: None))  # never runs
+    monkeypatch.setattr(rev, "pane_exists", lambda pane: False)
+    assert rev.main(["review", "rv", "--run", "gone1"]) == 1
+    assert "is gone and no result was written" in capsys.readouterr().err
+
+
+# ------------------------------------------------- dependencies before the sandbox
+
+
+def commit_uv_project(mod):
+    for name, text in (("pyproject.toml", "[project]\nname = 'r'\nversion = '0'\n"), ("uv.lock", "version = 1\n")):
+        (mod.wt / name).write_text(text)
+    git = ["git", "-C", str(mod.wt), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "add", "pyproject.toml", "uv.lock"], check=True)
+    subprocess.run([*git, "commit", "-qm", "uv project"], check=True)
+
+
+def test_uv_project_is_synced_before_the_sandbox_and_runs_offline(rev, capsys, monkeypatch):
+    commit_uv_project(rev)
+    monkeypatch.setenv("FAKE_AGY_MODES", "fail")  # both reviewers get the same environment
+    before = tree_hash(rev.wt)
+    rec, out = review(rev, capsys, "--run", "uv1", "--keep-scratch")
+    ws = rev.tmp / "review-root" / "default" / "rv" / "uv1"
+    uv = [c for c in calls(rev) if c["tool"] == "uv"]
+    assert [(c["args"], c["cwd"]) for c in uv] == [(["sync", "--frozen"], str(ws / "r"))]
+    assert (ws / "r" / ".venv").is_dir() and "uv sync --frozen" in out
+    for c in calls(rev):
+        if c["tool"] in ("agy", "claude"):
+            assert c["uv"] == ["1", str(ws / ".uv-cache")]
+    prompt = (rev.task_dir("rv") / "review" / "uv1" / "REVIEW.md").read_text()
+    assert "`uv sync --frozen` installed the locked dependencies" in prompt and "## Environment" in prompt
+    assert "prepared" not in rec["reviewed"][0] and rec["fallback_reason"]
+    assert tree_hash(rev.wt) == before
+
+
+def test_a_failed_sync_is_told_to_the_reviewer_and_the_review_goes_on(rev, capsys, monkeypatch):
+    commit_uv_project(rev)
+    monkeypatch.setenv("FAKE_UV_FAIL", "1")
+    rec, _ = review(rev, capsys, "--run", "uv2")
+    prompt = (rev.task_dir("rv") / "review" / "uv2" / "REVIEW.md").read_text()
+    assert "`uv sync --frozen` failed (2): error: Failed to download" in prompt
+    assert rec["verdict"] == "PASS"
+    assert "Failed to download" in (rev.task_dir("rv") / "review" / "uv2" / "prepare-r.log").read_text()
+
+
+def test_no_uv_project_no_sync(rev, capsys):
+    review(rev, capsys, "--run", "uv3")
+    assert not [c for c in calls(rev) if c["tool"] == "uv"]
+    assert "Environment:" not in (rev.task_dir("rv") / "review" / "uv3" / "REVIEW.md").read_text()
