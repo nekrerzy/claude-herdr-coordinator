@@ -25,6 +25,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "$HERE" = 1 ] && [ -z "$PROJECT" ]; then
+  echo "--here only applies with --project <name>" >&2
+  exit 2
+fi
+
 NAME=coordinator
 PROJECT_ENV=()
 cd "$TOOL_DIR"
