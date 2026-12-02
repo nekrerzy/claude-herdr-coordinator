@@ -64,6 +64,7 @@ coord status [--finished|--json]   # task, repos, worker@pane, model/effort (✓
 coord show <task>             # brief/progress/result, commits + diffstat per worktree, events, token usage
 coord peek <task>             # the worker's terminal
 coord verify [task]           # requested vs actual model/effort/advisor, recorded vs Herdr session id; OK, MISMATCH, UNVERIFIED or FALLBACK (<model>) after a safety-classifier fallback
+                              # plus, after `coord review`, the reviewer model requested vs observed (OK, MISMATCH)
 coord show <task> --brief     # review digest: state, live, verified model, headline, needs-you items, links,
                               # commits, one diffstat line per worktree (no result.md, progress or events)
 coord inbox [--all]           # all unread notifications (marks them read)
@@ -93,7 +94,29 @@ coord todo done <n> [<n> ...]        # or: coord todo done --task <id>  (every o
 ```
 Each `--needs-user` of a worker report becomes a todo at report time (source `report:<seq>`), so it shows up in the Workers pane before the coordinator reviews. An open item with the same (task, text) is not added twice; once done, a later report can add it again. `todo add` and `todo done` are coordinator-only. `coord status` prints the open-todo count.
 
-No text gates: every filter here (wake kinds, required headline, todo creation) works on enumerated, typed fields that `bin/coord` validates, never on words in free text or Markdown headings. The coordinator's review of the actual work runs in a sub-agent that reads `result.md`, the diff and re-runs the validation commands, and returns a verdict, at most 5 lines, and the commands with their exit codes (see `prompts/coordinator.md`).
+No text gates: every filter here (wake kinds, required headline, todo creation) works on enumerated, typed fields that `bin/coord` validates, never on words in free text or Markdown headings. The coordinator's review of the actual work is `coord review` (next section); the verdict is a schema-checked JSON record, not text.
+
+## Evidence review (`coord review`)
+A model from another lab judges Claude's work: Gemini 4 Neon through the `agy` CLI, with a Claude reviewer when agy cannot give a verdict.
+```bash
+coord review <task>              # Herdr tab review-<task>; waits, then prints the verdict and the coord set line
+coord review <task> --inline     # in this terminal (also used when not inside Herdr)
+     [--run <id>] [--keep-scratch] [--keep-tab]
+```
+What it does:
+1. Clones each of the task's worktrees (`git clone --no-hardlinks`, detached at the branch HEAD, `origin` removed) into a scratch folder outside `$COORD_HOME`: `$COORD_REVIEW_ROOT`, else policy `review.scratch_root`, else `$XDG_CACHE_HOME/coord/review/<project>/<task>/<run>/`. The worker's worktree is never the reviewer's working folder; uncommitted paths there are counted and left out of the review. The clones are deleted after the run (`--keep-scratch` keeps them).
+2. Writes `REVIEW.md` (acceptance criteria, validation commands, objective and details from the task, each clone with its branch, head, base and the `git diff <base>..HEAD` to read, the rules, the answer format) plus copies of `result.md` and `brief.md` into that folder.
+3. Runs `agy --model <review.agy_model> --sandbox --mode accept-edits --output-format stream-json --json-schema <schema> --settings <agy-settings.json> --print-timeout <n>s -p "<read REVIEW.md…>"` with the scratch folder as its working folder and `TMPDIR` inside it. agy's `-p` takes the prompt as its value, so it comes last. The tab shows each command the reviewer runs.
+4. Validates the answer against `schemas/review-verdict.schema.json` (the reviewer fills `verdict`, `summary`, `findings[]` with `file`, `line`, `summary`, `failure_scenario`, and `commands[]` with `cmd`, `exit_code`, `output_tail`; coord adds `reviewer` with the engine and the model actually used, `fallback_reason`, `task`, `run_id`, `created`, `reviewed` commits). An answer that fails the schema is sent back once in the same agy conversation (`--conversation`).
+5. Falls back to Claude (`claude -p` with the same prompt and schema, `review.claude_model`/`review.claude_effort`, default Opus 5.5 / high) when agy is not on PATH, exits non-zero, times out (`review.timeout_minutes`, default 40), reports a quota or rate limit (`quota`, `RESOURCE_EXHAUSTED`, `rate limit`, `429`, `prepaid balance` in its error or stderr), or fails the schema after the retry. `fallback_reason` records why, and the printed verdict, `review.md` and the evidence line all say so. If the Claude reviewer fails too, `coord review` exits 1 and stores no verdict; review manually.
+6. Stores `review.json` and `review.md` in the task folder (each run's prompt, settings, schema, logs and copies under `tasks/<id>/review/<run>/`), logs a `review` event, and prints the verdict, findings, commands with exit codes, the `coord set <task> validated|failed --evidence "..."` line and, unless PASS, a `coord prompt <task> "..."` line with the findings. It never changes the task state; `coord show --brief` shows the latest verdict.
+
+Guardrails (Claude hooks do not run in agy, so they come from the reviewers' own sandboxes and settings):
+- agy: always `--sandbox` (commands get no network and a read-only filesystem outside the scratch folder), never `--dangerously-skip-permissions`. The per-session settings (`--settings`, never saved) set `enableTerminalSandbox` and `toolPermission: proceed-in-sandbox` (sandboxed commands run; anything that would leave the sandbox needs an approval that print mode denies) and deny `git push`, `gh`, `az`, `aws`, `gcloud`, `gsutil`, `kubectl`, `helm`, live Terraform/OpenTofu, `pulumi`, `make apply`, publishing, `curl`, `wget`, `ssh`, `scp`, `rsync`, `sudo`, `coord`, `herdr`, `agy`, `claude`, writes to `$COORD_HOME`, the worktrees and the source checkouts, all URL tools and MCP. The list mirrors `plugins/coord-ui/hooks/rules.ts`.
+- Claude: `--permission-mode dontAsk`, `--setting-sources ""` (no user or project settings), `--strict-mcp-config`, no Edit/Write/NotebookEdit/WebFetch/WebSearch/Agent, and Bash only inside Claude Code's sandbox with `failIfUnavailable` (it refuses to run unsandboxed) and the same command denials. `TMPDIR` is `/tmp` for this process: the sandbox puts Unix sockets there and a long path makes it fail to start.
+- `coord review` is coordinator-only (workers get `Bash(coord review *)` denied and the command refuses `COORD_ROLE=worker`).
+
+`coord verify <task>` adds a line for the latest review: the engine, the requested and the observed model (for agy re-read from its own record, `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl`; `COORD_AGY_DIR` overrides the folder), and OK, MISMATCH or UNVERIFIED. A Claude fallback is shown in brackets; it is not a mismatch.
 
 ## Workstreams
 A workstream is a project tracked over time. Its ledger (`$COORD_HOME/streams/<name>/ledger.md`, sections `Next`, `State`, `Decisions`, `Facts`, `Log`) is the durable record; `stream.json` holds name, description, repos and created.
@@ -176,7 +199,7 @@ Claude Code asks once per **repository** (worktrees inherit the main repo's trus
 Workers also get their task folder with `--add-dir`, and Claude Code asks about that folder too ("Adding a new directory") unless it or a folder above it is trusted. Trust `$COORD_HOME/tasks` once: run `claude` in that folder and accept the dialog. Until then every launch stops there; `coord launch` names the dialog and `coord doctor` warns about it (it reads the trust records in `~/.claude.json`, and says nothing when it cannot read them).
 
 ## Files
-`$COORD_HOME/registry.json` (coordinator-owned), `project.json` (a project home: name, repos it writes, start folder), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (plus `.report-due` while a report is owed), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md}`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
+`$COORD_HOME/registry.json` (coordinator-owned), `project.json` (a project home: name, repos it writes, start folder), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (plus `.report-due` while a report is owed, and after `coord review` `review.json`, `review.md` and `review/<run>/` with that run's prompt, settings, schema and reviewer logs), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md}`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
 
 ## Demo
 `scripts/demo-setup.sh` creates disposable repos in `$COORD_DEMO_DIR` (default `~/coord-demo`) and `COORD_HOME=~/.local/share/coord-demo`. Remove the demo when done (after `coord watch stop` with that COORD_HOME): close the `coord-demo` Herdr tab, then delete the demo dir and `~/.local/share/coord-demo`.

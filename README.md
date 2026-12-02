@@ -28,8 +28,9 @@ repo notes, tasks, results and memory stay on your machine and never go into thi
   polls the workers.
 - **Short reports and the todo list**: a worker's final report carries a one-line `--headline`, the
   actions only you can take (`--needs-user`) and evidence `--link`s. The coordinator reads them with
-  `coord show <task> --brief`, has a sub-agent review the diff and re-run the validation, and puts every
-  hand-off to you on a numbered `coord todo` list that the `/workers` pane and the status line show.
+  `coord show <task> --brief`, has `coord review` (Gemini through `agy`, Claude as fallback) review the diff and
+  re-run the validation, and puts every hand-off to you on a numbered `coord todo` list that the `/workers` pane
+  and the status line show.
 - **Session hooks** (`plugins/coord-hooks`): at session start, on resume and after every compaction they tell the
   coordinator its role, start the watcher if it stopped and say whether the wake-up is armed; at the end of a turn
   they ask a worker for a missing report and the coordinator for a missing wake-up.
