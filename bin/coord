@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -39,6 +40,7 @@ PROJECTS_START = Path(os.environ.get("COORD_PROJECTS_DIR", "~/coord")).expanduse
 HERDR = os.environ.get("HERDR_BIN_PATH", "herdr")
 CLAUDE_PROJECTS = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "projects"
 CLAUDE_JSON = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~")).expanduser() / ".claude.json"  # folder-trust records
+AGY_DIR = Path(os.environ.get("COORD_AGY_DIR", "~/.gemini/antigravity-cli")).expanduser()  # agy conversation records
 MIN_PYTHON = (3, 12)
 PREREQS = {  # name: (version command, minimum version (oldest verified), purpose, required)
     "git": (["git", "--version"], (2, 28), "worktrees", True),
@@ -97,6 +99,7 @@ WORKER_DENY = [
     "Bash(coord ask *)",
     "Bash(coord answer *)",
     "Bash(coord migrate-projects *)",
+    "Bash(coord review *)",
     "Bash(herdr *)",
 ]
 WATCHER_KINDS = ("blocked_dialog", "exited", "idle_no_report")  # from Herdr's structured agent status
@@ -133,6 +136,13 @@ DEFAULT_POLICY: dict[str, Any] = {
     "port_block": 10,
     "default_permission_mode": None,
     "watch": {"poll_seconds": 10, "idle_confirm_seconds": 4, "toast": True},
+    "review": {  # `coord review`: agy (Gemini) first, Claude when agy cannot give a verdict
+        "agy_model": "gemini-4-neon-high",
+        "claude_model": "claude-opus-5-5",
+        "claude_effort": "high",
+        "timeout_minutes": 40,  # per reviewer run
+        "scratch_root": None,  # None: $XDG_CACHE_HOME/coord/review (env COORD_REVIEW_ROOT overrides)
+    },
 }
 
 
@@ -799,7 +809,7 @@ def next_action(reg: dict, task: dict, live: str, report: dict) -> str:
     if s == "ready_for_review":
         days = int((iso_age(task.get("updated")) or 0) // 86400)
         waited = f" (waiting {days}d)" if days else ""
-        return f"show --brief; review in a sub-agent; coord set validated|failed{waited}"
+        return f"show --brief; coord review; coord set validated|failed{waited}"
     if s == "running" and live in ("idle", "done"):
         return "idle without final report: inspect"
     if s == "running":
@@ -1735,6 +1745,12 @@ def show_brief(task: dict, live: str) -> None:
             print(f"{name}:\n" + "\n".join(f"  - {v}" for v in report[key]))
     res = task_dir(tid) / "result.md"
     print(f"result: {res}" + ("" if res.exists() else " (missing)"))
+    rev = read_json(task_dir(tid) / "review.json", None)
+    if rev:
+        fb = f"; Claude fallback: {rev['fallback_reason']}" if rev.get("fallback_reason") else ""
+        print(f"review: {rev['verdict']} by {reviewer_label(rev)}{fb} ({task_dir(tid) / 'review.md'})")
+    elif task["state"] == "ready_for_review":
+        print(f"review: none yet (coord review {tid})")
     for w in task.get("worktrees", []):
         print(f"## {w['repo']}: {w['worktree']} ({w['branch']} from {w['base_commit'][:12]})")
         if Path(w["worktree"]).exists():
@@ -1851,6 +1867,659 @@ def cmd_verify(args: argparse.Namespace) -> None:
                     "advisor": obs["advisor"],
                     "checked": now_iso(),
                 }
+        line = review_verify_line(tid)
+        if line:
+            print(line)
+
+
+# ------------------------------------------------------------------ review
+# `coord review <task>`: an evidence review by a model from another lab (Gemini through `agy`), with a Claude
+# reviewer when agy cannot give a verdict. The reviewer works on scratch clones in a folder of its own, under agy's
+# (or Claude Code's) terminal sandbox, with per-session settings that deny pushes, network tools and cloud CLIs.
+# The result is review.json (schemas/review-verdict.schema.json) and review.md in the task folder. coord never sets
+# the task state itself: it prints the `coord set` line for the coordinator.
+
+REVIEW_SCHEMA = TOOL_DIR / "schemas" / "review-verdict.schema.json"
+REVIEW_COORD_FIELDS = ("reviewer", "fallback_reason", "task", "run_id", "created", "reviewed")  # set by coord
+REVIEW_TAIL_MAX = 2000
+REVIEW_FINDINGS_MAX = 10
+REVIEW_KICKOFF = (
+    "Read REVIEW.md in the current folder and carry out the evidence review it describes. "
+    "Answer only with the JSON object the output schema asks for."
+)
+# Mirrors plugins/coord-ui/hooks/rules.ts (push, cloud and cluster CLIs, live Terraform), plus network and agent
+# tools a reviewer never needs. The sandbox already has no network and a read-only filesystem outside its folder.
+REVIEW_DENY_COMMANDS = (
+    "git push",
+    "gh",
+    "az",
+    "aws",
+    "gcloud",
+    "gsutil",
+    "kubectl",
+    "helm",
+    "terraform apply",
+    "terraform destroy",
+    "terraform import",
+    "terraform state",
+    "tofu apply",
+    "tofu destroy",
+    "pulumi",
+    "make apply",
+    "docker push",
+    "npm publish",
+    "uv publish",
+    "twine",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "sudo",
+    "coord",
+    "herdr",
+    "agy",
+    "claude",
+)
+QUOTA_RE = re.compile(
+    r"quota|RESOURCE_EXHAUSTED|rate[ _-]?limit|\b429\b|prepaid balance|insufficient balance|spend cap",
+    re.IGNORECASE,
+)
+
+
+def review_schema(full: bool = True) -> dict:
+    """The verdict schema; without `full`, only the fields the reviewer model fills."""
+    schema = json.loads(REVIEW_SCHEMA.read_text())
+    if not full:
+        schema = {k: v for k, v in schema.items() if k not in ("$schema", "$id")}
+        schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in REVIEW_COORD_FIELDS}
+        schema["required"] = [k for k in schema["required"] if k not in REVIEW_COORD_FIELDS]
+    return schema
+
+
+def schema_errors(value: Any, schema: dict, path: str = "$") -> list[str]:
+    """Validate against the JSON Schema subset the verdict schema uses (type, enum, required, properties,
+    additionalProperties: false, items, minimum). Returns readable errors; empty means valid."""
+    types = schema.get("type")
+    if types:
+        names = [types] if isinstance(types, str) else types
+        checks = {
+            "object": lambda v: isinstance(v, dict),
+            "array": lambda v: isinstance(v, list),
+            "string": lambda v: isinstance(v, str),
+            "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+            "number": lambda v: isinstance(v, int | float) and not isinstance(v, bool),
+            "boolean": lambda v: isinstance(v, bool),
+            "null": lambda v: v is None,
+        }
+        if not any(checks[n](value) for n in names):
+            return [f"{path}: expected {'|'.join(names)}, got {type(value).__name__}"]
+    if "enum" in schema and value not in schema["enum"]:
+        return [f"{path}: {value!r} is not one of {schema['enum']}"]
+    errors = []
+    if "minimum" in schema and isinstance(value, int | float) and value < schema["minimum"]:
+        errors.append(f"{path}: {value} is below {schema['minimum']}")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        errors += [f"{path}: missing {k!r}" for k in schema.get("required", []) if k not in value]
+        if schema.get("additionalProperties") is False:
+            errors += [f"{path}: unexpected {k!r}" for k in value if k not in props]
+        for k, sub in props.items():
+            if k in value:
+                errors += schema_errors(value[k], sub, f"{path}.{k}")
+    if isinstance(value, list) and "items" in schema:
+        for i, item in enumerate(value):
+            errors += schema_errors(item, schema["items"], f"{path}[{i}]")
+    return errors
+
+
+def review_scratch_root(policy: dict) -> Path:
+    """Where review clones live: outside COORD_HOME, so the reviewer's settings can deny writes to all of it."""
+    root = os.environ.get("COORD_REVIEW_ROOT") or (policy.get("review") or {}).get("scratch_root")
+    if root:
+        return Path(root).expanduser()
+    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "coord" / "review"
+
+
+def worktree_state(path: str) -> str:
+    """HEAD plus `git status` of a worktree: what must be the same before and after a review."""
+    return git(path, "rev-parse", "HEAD") + "\n" + git(path, "status", "--porcelain", "--untracked-files=all")
+
+
+def clone_for_review(w: dict, dest: Path) -> dict:
+    """A private clone of the worker's branch at its current HEAD, with no remote to push to."""
+    wt = w["worktree"]
+    if not Path(wt).is_dir():
+        raise CoordError(f"worktree {wt} is gone; nothing to review (was it cleaned up?)")
+    head = git(wt, "rev-parse", "HEAD")
+    uncommitted = len([line for line in git(wt, "status", "--porcelain").splitlines() if line])
+    git(dest.parent, "clone", "--quiet", "--no-hardlinks", wt, dest.name)
+    git(dest, "checkout", "--quiet", "--detach", head)
+    if subprocess.run(["git", "-C", str(dest), "cat-file", "-e", f"{w['base_commit']}^{{commit}}"]).returncode != 0:
+        git(dest, "fetch", "--quiet", wt, w["base_commit"])
+    git(dest, "remote", "remove", "origin")
+    return {
+        "repo": w["repo"],
+        "branch": w["branch"],
+        "base_commit": w["base_commit"],
+        "head_commit": head,
+        "uncommitted_paths": uncommitted,
+        "clone": str(dest),
+    }
+
+
+def review_prompt(task: dict, repos: list[dict]) -> str:
+    """REVIEW.md: everything the reviewer knows. Paths are relative to its folder (the agy/claude cwd)."""
+    first = Path(repos[0]["clone"]).name
+    lines = [
+        f"# Evidence review: task {task['id']} — {task['title']}",
+        "",
+        "You are an independent reviewer. Another agent (the worker) did this task and reports it done. Decide from",
+        "evidence whether the work meets the acceptance criteria below. Judge against the acceptance criteria only:",
+        "no style preferences and no new requirements. The worker's report is a claim, not evidence.",
+        "",
+        "## Acceptance criteria",
+    ]
+    lines += [f"- {a}" for a in task.get("acceptance") or []] or ["- (none listed: use the objective and details)"]
+    lines += ["", "## Validation commands (run every one yourself)"]
+    validation = task.get("validation") or []
+    lines += [f"- `{v}` (run in `./{first}`)" for v in validation] or [
+        "- (none listed: run the repository's own tests if they exist)"
+    ]
+    if task.get("objective"):
+        lines += ["", "## Objective", task["objective"]]
+    if task.get("brief_extra"):
+        lines += ["", "## Details from the task brief", task["brief_extra"].strip()]
+    lines += [
+        "",
+        "## What to review",
+        "- `./WORKER_RESULT.md`: the worker's result file (what it says it did and ran).",
+        "- `./WORKER_BRIEF.md`: the full brief the worker got.",
+    ]
+    for r in repos:
+        name = Path(r["clone"]).name
+        lines.append(
+            f"- `./{name}`: a scratch clone of repository {r['repo']}, branch `{r['branch']}` checked out at "
+            f"`{r['head_commit'][:12]}`; base commit `{r['base_commit'][:12]}`. Review the real change: "
+            f"`git -C {name} diff {r['base_commit'][:12]}..HEAD` and `git -C {name} log --oneline "
+            f"{r['base_commit'][:12]}..HEAD`."
+        )
+        if r["uncommitted_paths"]:
+            lines.append(
+                f"  The worker left {r['uncommitted_paths']} uncommitted path(s); they are not part of this review."
+            )
+    lines += [
+        "",
+        "## Rules",
+        "- Work only inside this folder. Do not push, do not use the network, and do not run cloud or cluster CLIs,",
+        "  `coord`, `herdr`, `agy` or `claude`. Do not edit the code under review; commands may create build or",
+        "  test output in the clones.",
+        "- Run each validation command from the folder it names. For each command report the exact command line,",
+        "  its exit code and the last ~20 lines of output (`output_tail`). If a command cannot run here (missing tool,",
+        "  sandbox, needs the network or a live service), report the exit code you got (-1 if it never started) and",
+        "  say why in `output_tail`.",
+        "- A criterion that needs something you cannot run here (a live service, a real model run, the user's",
+        "  machine) is judged from the evidence in WORKER_RESULT.md and the code; say in `summary` that you could not",
+        "  re-run it. That alone is not a FAIL.",
+        "- `PASS`: every criterion met and every validation command you could run passed. `FAIL`: a criterion is not",
+        "  met, or a validation command fails because of the change. `UNSURE`: the evidence does not decide it; say",
+        "  what is missing.",
+        f"- `findings`: real defects against the criteria, most severe first, at most {REVIEW_FINDINGS_MAX}. Each",
+        "  names `file` (prefixed with the clone folder), `line` (0 if none), `summary`, and a concrete",
+        "  `failure_scenario` (input or state, and the wrong result).",
+        "",
+        "## Answer",
+        "Only the JSON object the output schema asks for: `verdict`, `summary` (at most 5 sentences), `findings`,",
+        "`commands`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def agy_settings(protect: list[str]) -> dict:
+    """Per-session agy settings (`--settings`, never saved): sandboxed commands run without asking; anything that
+    would leave the sandbox needs approval, which print mode denies; the deny rules below win over everything."""
+    deny = [f"command({c})" for c in REVIEW_DENY_COMMANDS]
+    deny += [f"write_file({p})" for p in protect]
+    deny += ["read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]
+    return {
+        "enableTerminalSandbox": True,
+        "toolPermission": "proceed-in-sandbox",
+        "permissions": {"allow": [], "ask": [], "deny": deny},
+    }
+
+
+def claude_review_settings() -> dict:
+    """Settings for the Claude fallback: Bash only inside Claude Code's sandbox (which refuses to start rather than
+    run unsandboxed), read-only file tools, the same command denials."""
+    deny = [f"Bash({c}:*)" for c in REVIEW_DENY_COMMANDS]
+    deny += ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent"]
+    return {
+        "sandbox": {
+            "enabled": True,
+            "failIfUnavailable": True,
+            "autoAllowBashIfSandboxed": True,
+            "allowUnsandboxedCommands": False,
+        },
+        "permissions": {"allow": ["Bash", "Read", "Grep", "Glob"], "deny": deny, "defaultMode": "dontAsk"},
+    }
+
+
+def agy_command(model: str, schema: Path, settings: Path, minutes: float, prompt: str, conversation: str | None):
+    cmd = ["agy", "--model", model, "--sandbox", "--mode", "accept-edits", "--output-format", "stream-json"]
+    cmd += ["--json-schema", str(schema), "--settings", str(settings), "--print-timeout", f"{int(minutes * 60)}s"]
+    if conversation:
+        cmd += ["--conversation", conversation]
+    return cmd + ["-p", prompt]  # agy's -p takes the prompt as its value, so it goes last
+
+
+def claude_command(model: str, effort: str, schema: dict, settings: Path, session: str, tid: str) -> list[str]:
+    return [
+        "claude",
+        "-p",
+        REVIEW_KICKOFF,
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--json-schema",
+        json.dumps(schema),
+        "--settings",
+        str(settings),
+        "--permission-mode",
+        "dontAsk",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--disallowedTools",
+        "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent",
+        "--session-id",
+        session,
+        "--name",
+        f"review-{tid}",
+    ]
+
+
+def stream_run(cmd: list[str], cwd: Path, env: dict, log: Path, err: Path, timeout: float, show) -> tuple[int, bool]:
+    """Run a stream-json reviewer, saving every line to `log` and echoing tool calls; (exit code, timed out)."""
+    with open(log, "w") as out, open(err, "w") as errf:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errf, text=True
+        )
+        killed: list[bool] = []
+
+        def kill() -> None:
+            killed.append(True)
+            proc.kill()
+
+        timer = threading.Timer(timeout, kill)
+        timer.start()
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                out.write(line)
+                out.flush()
+                try:
+                    note = show(json.loads(line))
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    note = None
+                if note:
+                    print(f"  {block_text(note)[:200]}", flush=True)
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+    return rc, bool(killed)
+
+
+def agy_note(event: dict) -> str | None:
+    step = event.get("step_update") or {}
+    if step.get("step_type") == "tool" and step.get("state") == "ACTIVE":
+        params = (step.get("tool_info") or {}).get("parameters") or {}
+        arg = params.get("CommandLine") or next((str(v) for v in params.values()), "")
+        return f"▶ {step.get('tool_name')}: {arg}"
+    return None
+
+
+def claude_note(event: dict) -> str | None:
+    if event.get("type") != "assistant":
+        return None
+    for c in (event.get("message") or {}).get("content") or []:
+        if c.get("type") == "tool_use":
+            inp = c.get("input") or {}
+            return f"▶ {c.get('name')}: {inp.get('command') or inp.get('file_path') or inp.get('pattern') or ''}"
+    return None
+
+
+def agy_observed_model(conversation: str | None) -> str | None:
+    """The model agy recorded for the conversation's last model response (its own transcript)."""
+    if not conversation:
+        return None
+    path = AGY_DIR / "brain" / conversation / ".system_generated" / "logs" / "transcript.jsonl"
+    models = [e["model"] for e in read_jsonl(path) if e.get("type") == "PLANNER_RESPONSE" and e.get("model")]
+    return models[-1] if models else None
+
+
+def agy_attempt(ctx: dict, conversation: str | None, prompt: str, n: int) -> dict:
+    """One agy run. Returns {output, error, conversation, init_model, duration}; error is a fallback reason."""
+    log, err = ctx["run_dir"] / f"agy-{n}.jsonl", ctx["run_dir"] / f"agy-{n}.err"
+    minutes = ctx["minutes"]
+    cmd = agy_command(ctx["agy_model"], ctx["model_schema"], ctx["agy_settings"], minutes, prompt, conversation)
+    env = {**os.environ, "TMPDIR": str(ctx["ws"] / ".tmp")}
+    started = time.time()
+    try:
+        rc, killed = stream_run(cmd, ctx["ws"], env, log, err, minutes * 60 + 120, agy_note)
+    except OSError as exc:
+        return {"error": f"agy could not start: {exc}", "conversation": conversation}
+    events = read_jsonl(log)
+    result = next((e["result"] for e in reversed(events) if e.get("event") == "result"), None) or {}
+    init = next((e.get("init") or {} for e in events if e.get("event") == "init"), {})
+    stderr = err.read_text(errors="replace")
+    out = {
+        "conversation": result.get("conversation_id") or init.get("conversation_id") or conversation,
+        "init_model": init.get("model"),
+        "duration": result.get("duration_seconds") or round(time.time() - started, 1),
+        "output": result.get("structured_output"),
+        "error": None,
+    }
+    text = f"{result.get('error') or ''}\n{stderr}"
+    short = next((ln.strip() for ln in text.splitlines() if ln.strip()), f"exit {rc}")[:200]
+    if QUOTA_RE.search(text):
+        out["error"] = f"agy quota or rate limit: {short}"
+    elif killed or result.get("finished_reason") == "print_timeout":
+        out["error"] = f"agy timed out after {minutes:g} min"
+    elif rc != 0 or (result and result.get("status") != "SUCCESS"):
+        out["error"] = f"agy exited {rc} ({result.get('status') or 'no result'}): {short}"
+    elif not result:
+        out["error"] = f"agy gave no result event (exit {rc})"
+    return out
+
+
+def run_agy_review(ctx: dict) -> tuple[dict | None, str | None]:
+    """agy, with one retry when its answer fails the schema. Returns (record, None) or (None, fallback reason)."""
+    if not shutil.which("agy"):
+        return None, "agy is not on PATH"
+    print(f"reviewer: agy {ctx['agy_model']} (sandbox; settings {ctx['agy_settings']})", flush=True)
+    res = agy_attempt(ctx, None, REVIEW_KICKOFF, 1)
+    if res["error"]:
+        return None, res["error"]
+    errors = schema_errors(res["output"], ctx["schema_model"])
+    if errors:
+        print(f"agy answer failed the schema ({'; '.join(errors[:3])}); asking once more", flush=True)
+        fix = (
+            "Your answer did not match the required JSON schema: "
+            + "; ".join(errors[:8])
+            + ". Reply again with only the corrected JSON object."
+        )
+        res = agy_attempt(ctx, res["conversation"], fix, 2)
+        if res["error"]:
+            return None, res["error"]
+        errors = schema_errors(res["output"], ctx["schema_model"])
+        if errors:
+            return None, f"agy output failed the schema after one retry: {'; '.join(errors[:3])}"
+    observed = agy_observed_model(res["conversation"])
+    reviewer = {
+        "engine": "agy",
+        "model": observed or res["init_model"],
+        "requested_model": ctx["agy_model"],
+        "effort": None,
+        "session": res["conversation"],
+        "model_source": "transcript" if observed else ("stream" if res["init_model"] else None),
+        "duration_seconds": res["duration"],
+    }
+    return {**res["output"], "reviewer": reviewer}, None
+
+
+def run_claude_review(ctx: dict, reason: str) -> dict:
+    """The fallback reviewer: `claude -p` with the same prompt and schema, read-only tools, sandboxed Bash."""
+    if not shutil.which("claude"):
+        raise CoordError(f"no reviewer available: {reason}, and claude is not on PATH")
+    model, effort = ctx["claude_model"], ctx["claude_effort"]
+    print(f"agy could not review ({reason}); reviewer: claude {model}/{effort} (sandbox)", flush=True)
+    session = str(uuid.uuid4())
+    cmd = claude_command(model, effort, ctx["schema_model"], ctx["claude_settings"], session, ctx["tid"])
+    # Claude Code's sandbox binds Unix sockets under TMPDIR; a long TMPDIR path makes it fail to start.
+    env = {**os.environ, "TMPDIR": "/tmp", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1", "CLAUDE_CODE_EFFORT_LEVEL": effort}
+    env.pop("COORD_ROLE", None)
+    log, err = ctx["run_dir"] / "claude.jsonl", ctx["run_dir"] / "claude.err"
+    started = time.time()
+    rc, killed = stream_run(cmd, ctx["ws"], env, log, err, ctx["minutes"] * 60 + 120, claude_note)
+    events = read_jsonl(log)
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None) or {}
+    models = [(e.get("message") or {}).get("model") for e in events if e.get("type") == "assistant"]
+    models = [m for m in models if m and m != "<synthetic>"]
+    output = result.get("structured_output")
+    errors = schema_errors(output, ctx["schema_model"]) if output is not None else ["no structured output"]
+    if killed or rc != 0 or result.get("is_error") or errors:
+        why = "timed out" if killed else f"exit {rc}, {result.get('subtype') or 'no result'}; {'; '.join(errors[:3])}"
+        raise CoordError(f"the Claude fallback reviewer failed too ({why}); agy: {reason}. See {ctx['run_dir']}")
+    reviewer = {
+        "engine": "claude",
+        "model": models[-1] if models else None,
+        "requested_model": model,
+        "effort": effort,
+        "session": result.get("session_id") or session,
+        "model_source": "stream" if models else None,
+        "duration_seconds": round((result.get("duration_ms") or (time.time() - started) * 1000) / 1000, 1),
+    }
+    return {**output, "reviewer": reviewer}
+
+
+def review_run(task: dict, run_id: str, policy: dict, keep: bool = False) -> dict:
+    """Clone, prompt, run agy (or the Claude fallback), validate, store review.json + review.md. Returns the record."""
+    tid = task["id"]
+    d = task_dir(tid)
+    conf = policy.get("review") or {}
+    run_dir = d / "review" / run_id
+    ws = review_scratch_root(policy) / (current_project() or "default") / tid / run_id
+    if ws.exists():
+        raise CoordError(f"{ws} exists; pick another --run id")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (ws / ".tmp").mkdir(parents=True)
+    before = {w["worktree"]: worktree_state(w["worktree"]) for w in task["worktrees"] if Path(w["worktree"]).is_dir()}
+    try:
+        repos = [clone_for_review(w, ws / w["repo"]) for w in task["worktrees"]]
+        for name, src in (("WORKER_RESULT.md", d / "result.md"), ("WORKER_BRIEF.md", d / "brief.md")):
+            (ws / name).write_text(src.read_text() if src.exists() else f"({src} does not exist)\n")
+        prompt = review_prompt(task, repos)
+        (ws / "REVIEW.md").write_text(prompt)
+        atomic_write(run_dir / "REVIEW.md", prompt)
+        schema_model = review_schema(full=False)
+        atomic_write(run_dir / "verdict.schema.json", json.dumps(schema_model, indent=2) + "\n")
+        protect = sorted(
+            {str(HOME), *(w["worktree"] for w in task["worktrees"])} | {w["source"] for w in task["worktrees"]}
+        )
+        atomic_write(run_dir / "agy-settings.json", json.dumps(agy_settings(protect), indent=2) + "\n")
+        atomic_write(run_dir / "claude-settings.json", json.dumps(claude_review_settings(), indent=2) + "\n")
+        ctx = {
+            "tid": tid,
+            "ws": ws,
+            "run_dir": run_dir,
+            "minutes": float(conf.get("timeout_minutes") or 40),
+            "agy_model": conf.get("agy_model") or "gemini-4-neon-high",
+            "claude_model": normalize_model(conf.get("claude_model") or "claude-opus-5-5"),
+            "claude_effort": conf.get("claude_effort") or "high",
+            "schema_model": schema_model,
+            "model_schema": run_dir / "verdict.schema.json",
+            "agy_settings": run_dir / "agy-settings.json",
+            "claude_settings": run_dir / "claude-settings.json",
+        }
+        print(f"review {tid} run {run_id}: scratch {ws}", flush=True)
+        rec, reason = run_agy_review(ctx)
+        if rec is None:
+            rec = run_claude_review(ctx, reason or "agy failed")
+        rec["fallback_reason"] = reason
+    finally:
+        if not keep:
+            shutil.rmtree(ws, ignore_errors=True)
+    for c in rec.get("commands", []):
+        c["output_tail"] = c["output_tail"][-REVIEW_TAIL_MAX:]
+    rec["findings"] = rec.get("findings", [])[:REVIEW_FINDINGS_MAX]
+    rec.update(
+        task=tid,
+        run_id=run_id,
+        created=now_iso(),
+        reviewed=[{k: v for k, v in r.items() if k != "clone"} for r in repos],
+    )
+    errors = schema_errors(rec, review_schema())
+    if errors:
+        raise CoordError(f"review record failed the schema: {'; '.join(errors[:5])}")
+    changed = [wt for wt, state in before.items() if worktree_state(wt) != state]
+    text = json.dumps(rec, indent=2) + "\n"
+    atomic_write(run_dir / "review.json", text)
+    atomic_write(d / "review.json", text)
+    md = review_markdown(rec) + (
+        f"\nNOTE: worktree changed during the review: {', '.join(changed)}\n" if changed else ""
+    )
+    atomic_write(run_dir / "review.md", md)
+    atomic_write(d / "review.md", md)
+    log_event("review", tid, f"{rec['verdict']} by {rec['reviewer']['engine']}", fallback=reason, run=run_id)
+    return rec
+
+
+def reviewer_label(rec: dict) -> str:
+    r = rec["reviewer"]
+    label = f"{r['engine']} {r.get('model') or '?'}"
+    if r.get("model") != r["requested_model"]:
+        label += f" (requested {r['requested_model']})"
+    return label
+
+
+def review_markdown(rec: dict) -> str:
+    lines = [f"# Review of {rec['task']}: {rec['verdict']}", ""]
+    if rec["fallback_reason"]:
+        lines += [f"**Claude fallback reviewer** (not Gemini): {rec['fallback_reason']}", ""]
+    dur = rec["reviewer"].get("duration_seconds")
+    lines.append(f"- reviewer: {reviewer_label(rec)}" + (f", {dur:.0f}s" if dur else "") + f", run {rec['run_id']}")
+    for r in rec["reviewed"]:
+        extra = f", {r['uncommitted_paths']} uncommitted path(s) not reviewed" if r.get("uncommitted_paths") else ""
+        lines.append(f"- {r['repo']}: `{r['branch']}` at {r['head_commit'][:12]} (base {r['base_commit'][:12]}){extra}")
+    lines += ["", rec["summary"].strip(), "", "## Findings"]
+    for i, f in enumerate(rec["findings"], 1):
+        where = f"{f['file']}:{f['line']}" if f["line"] else f["file"]
+        lines += [f"{i}. `{where}` {f['summary']}", f"   - failure: {f['failure_scenario']}"]
+    if not rec["findings"]:
+        lines.append("(none)")
+    lines += ["", "## Commands"]
+    for c in rec["commands"]:
+        tail = "\n".join(c["output_tail"].strip().splitlines()[-8:])
+        lines += [f"- `{c['cmd']}` → exit {c['exit_code']}"] + [f"    {t}" for t in tail.splitlines()]
+    if not rec["commands"]:
+        lines.append("(none run)")
+    return "\n".join(lines) + "\n"
+
+
+def review_evidence(rec: dict) -> str:
+    """One line for `coord set --evidence`: verdict, reviewer (and fallback), every command with its exit code."""
+    who = reviewer_label(rec) + (f"; Claude fallback: {rec['fallback_reason']}" if rec["fallback_reason"] else "")
+    cmds = "; ".join(f"{c['cmd']} (exit {c['exit_code']})" for c in rec["commands"]) or "no commands run"
+    text = f"{rec['verdict']} by {who}; {cmds}; review.json run {rec['run_id']}"
+    return " ".join(text.split())[: ITEM_MAX * 2]
+
+
+def print_review(rec: dict) -> None:
+    tid = rec["task"]
+    print(f"\nverdict: {rec['verdict']} by {reviewer_label(rec)}")
+    if rec["fallback_reason"]:
+        print(f"FALLBACK: the Claude reviewer ran because {rec['fallback_reason']}")
+    print(rec["summary"].strip())
+    for c in rec["commands"]:
+        print(f"  {c['cmd']} -> exit {c['exit_code']}")
+    for i, f in enumerate(rec["findings"], 1):
+        print(f"  {i}. {f['file']}:{f['line']} {f['summary']}")
+    print(f"review: {task_dir(tid) / 'review.md'}")
+    evidence = shlex.quote(review_evidence(rec))
+    if rec["verdict"] == "PASS":
+        print(f"\nrecord it:\ncoord set {tid} validated --evidence {evidence}")
+        return
+    if rec["findings"]:
+        items = " ".join(
+            f"{i}) {f['file']}:{f['line']}: {f['summary']} Failure: {f['failure_scenario']}"
+            for i, f in enumerate(rec["findings"], 1)
+        )
+        note = f"Review {rec['verdict']} ({reviewer_label(rec)}). Fix and report again: {items}"
+        print(f"\nsend back to the worker:\ncoord prompt {tid} {shlex.quote(' '.join(note.split()))}")
+    state = "failed" if rec["verdict"] == "FAIL" else "validated"
+    print(f"\nor record it{' (only if you checked it yourself)' if state == 'validated' else ''}:")
+    print(f"coord set {tid} {state} --evidence {evidence}")
+
+
+def cmd_review(args: argparse.Namespace) -> None:
+    """Evidence review of a task's branch by agy (Claude fallback), in a Herdr tab or inline."""
+    guard_not_worker()
+    policy = load_policy()
+    task = get_task(load_registry(), args.task)
+    tid = task["id"]
+    if not task.get("worktrees"):
+        raise CoordError(f"{tid} has no worktree to review (read-only task?): review its result.md yourself")
+    if task["state"] in IN_FLIGHT_STATES:
+        print(f"note: {tid} is {task['state']}; reviewing its branch as committed now")
+    run_id = args.run or datetime.now().strftime("%Y%m%d-%H%M%S")
+    check_id("review run", run_id)
+    if args.inline or os.environ.get("HERDR_ENV") != "1":
+        if not args.inline:
+            print("not inside Herdr: running the review here")
+        done = task_dir(tid) / "review" / run_id / "done.json"
+        with locked(task_dir(tid) / ".review.lock", blocking=False):
+            try:
+                rec = review_run(task, run_id, policy, keep=args.keep_scratch)
+                atomic_write(done, json.dumps({"ok": True}) + "\n")
+            except BaseException as exc:
+                msg = str(exc) or type(exc).__name__
+                done.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(done, json.dumps({"ok": False, "error": msg}) + "\n")
+                raise
+        print_review(rec)
+        return
+    env = {"COORD_HOME": str(HOME)}
+    if current_project():
+        env["COORD_PROJECT"] = current_project()
+    tab, pane = new_worker_tab(f"review-{tid}", str(task_dir(tid)), env)
+    time.sleep(0.5)
+    inner = [str(TOOL_DIR / "bin" / "coord"), "review", tid, "--inline", "--run", run_id]
+    if args.keep_scratch:
+        inner.append("--keep-scratch")
+    herdr("pane", "run", pane, shlex.join(inner))
+    print(f"review {tid} running in Herdr tab review-{tid} (pane {pane}), run {run_id}; waiting", flush=True)
+    done = task_dir(tid) / "review" / run_id / "done.json"
+    minutes = float((policy.get("review") or {}).get("timeout_minutes") or 40)
+    deadline = time.time() + (2 * minutes + 15) * 60  # agy, then possibly the Claude fallback
+    while not done.exists():
+        if time.time() > deadline:
+            raise CoordError(f"review of {tid} did not finish; tab review-{tid} (pane {pane}) left open")
+        time.sleep(3)
+    status = read_json(done, {}) or {}
+    if not status.get("ok"):
+        raise CoordError(
+            f"review of {tid} failed: {status.get('error')}. Tab review-{tid} left open; the manual fallback is a "
+            "sub-agent review (prompts/coordinator.md, Review)"
+        )
+    if not args.keep_tab:
+        try:
+            herdr("tab", "close", tab)
+        except HerdrError:
+            pass
+    print_review(read_json(task_dir(tid) / "review.json"))
+
+
+def review_verify_line(tid: str) -> str | None:
+    """`coord verify` for the review: the reviewer model actually used against the one requested."""
+    rec = read_json(task_dir(tid) / "review.json", None)
+    if not rec:
+        return None
+    r = rec["reviewer"]
+    observed = r.get("model")
+    if r["engine"] == "agy":
+        observed = agy_observed_model(r.get("session")) or observed  # re-read agy's own record when it is there
+    verdict = (
+        "UNVERIFIED (no model recorded)" if not observed else "OK" if observed == r["requested_model"] else "MISMATCH"
+    )
+    fallback = f" [Claude fallback: {rec['fallback_reason']}]" if rec.get("fallback_reason") else ""
+    return (
+        f"{tid}: review {rec['verdict']} run {rec['run_id']} | {r['engine']} requested {r['requested_model']} "
+        f"observed {observed}{fallback} -> {verdict}"
+    )
 
 
 def cmd_cleanup(args: argparse.Namespace) -> None:
@@ -3856,6 +4525,22 @@ def build_parser() -> argparse.ArgumentParser:
     ve = sub.add_parser("verify", help="check actual model/effort against requested")
     ve.add_argument("task", nargs="?")
     ve.set_defaults(fn=cmd_verify)
+
+    rv = sub.add_parser(
+        "review",
+        help="(coordinator) evidence review by agy (Gemini), Claude fallback; prints the coord set line",
+        description="Review a task's branch against its acceptance criteria: scratch clones, the task's validation "
+        "commands re-run by the reviewer, a verdict checked against schemas/review-verdict.schema.json and stored as "
+        "review.json and review.md in the task folder. Runs agy in a Herdr tab and waits (run it in the background); "
+        "falls back to a Claude reviewer when agy is missing, fails, times out, is out of quota or answers off-schema "
+        "twice. It never changes the task state.",
+    )
+    rv.add_argument("task")
+    rv.add_argument("--inline", action="store_true", help="run in this terminal instead of a Herdr tab")
+    rv.add_argument("--run", help="run id (default: a timestamp)")
+    rv.add_argument("--keep-scratch", action="store_true", help="keep the scratch clones after the run")
+    rv.add_argument("--keep-tab", action="store_true", help="leave the Herdr tab open after a finished run")
+    rv.set_defaults(fn=cmd_review)
 
     cl = sub.add_parser("cleanup", help="remove a finished task's worktrees (keeps branches)")
     cl.add_argument("task")

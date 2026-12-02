@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "coord/review-verdict.schema.json",
+  "title": "coord evidence review verdict",
+  "description": "What `coord review` stores as review.json. The reviewer model fills verdict, summary, findings and commands (coord passes it this schema without the fields marked 'set by coord'); coord adds the rest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings", "commands", "reviewer", "fallback_reason"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "UNSURE"],
+      "description": "PASS: every acceptance criterion met and every validation command that could run passed. FAIL: a criterion is not met or a validation command fails because of the change. UNSURE: the evidence does not decide it."
+    },
+    "summary": {
+      "type": "string",
+      "description": "At most 5 sentences: what was checked and why the verdict follows."
+    },
+    "findings": {
+      "type": "array",
+      "description": "Defects against the acceptance criteria, most severe first; empty for a clean PASS.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "summary", "failure_scenario"],
+        "properties": {
+          "file": {"type": "string", "description": "Path relative to the repository root, prefixed with the repo folder name."},
+          "line": {"type": "integer", "minimum": 0, "description": "1-based line; 0 when the finding is not tied to one line."},
+          "summary": {"type": "string", "description": "What is wrong."},
+          "failure_scenario": {"type": "string", "description": "Concrete input or state, and the wrong result it produces."}
+        }
+      }
+    },
+    "commands": {
+      "type": "array",
+      "description": "Every command the reviewer ran to check the work, validation commands first.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cmd", "exit_code", "output_tail"],
+        "properties": {
+          "cmd": {"type": "string", "description": "The exact command line, and the folder it ran in if not the repo clone."},
+          "exit_code": {"type": "integer", "description": "The exit code observed; -1 if the command could not be started."},
+          "output_tail": {"type": "string", "description": "The last lines of output (coord keeps at most 2000 characters)."}
+        }
+      }
+    },
+    "reviewer": {
+      "type": "object",
+      "description": "Set by coord: the engine and the model actually used.",
+      "additionalProperties": false,
+      "required": ["engine", "model", "requested_model"],
+      "properties": {
+        "engine": {"type": "string", "enum": ["agy", "claude"]},
+        "model": {"type": ["string", "null"], "description": "Model observed in the reviewer's own record; null if it could not be read."},
+        "requested_model": {"type": "string"},
+        "effort": {"type": ["string", "null"]},
+        "session": {"type": ["string", "null"], "description": "agy conversation id or Claude session id."},
+        "model_source": {"type": ["string", "null"], "description": "Where the observed model was read: transcript, stream."},
+        "duration_seconds": {"type": ["number", "null"]}
+      }
+    },
+    "fallback_reason": {
+      "type": ["string", "null"],
+      "description": "Set by coord: null when agy reviewed; otherwise why the Claude reviewer ran instead."
+    },
+    "task": {"type": "string", "description": "Set by coord."},
+    "run_id": {"type": "string", "description": "Set by coord."},
+    "created": {"type": "string", "description": "Set by coord: when the review finished."},
+    "reviewed": {
+      "type": "array",
+      "description": "Set by coord: the commits reviewed, one per repository.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repo", "branch", "base_commit", "head_commit"],
+        "properties": {
+          "repo": {"type": "string"},
+          "branch": {"type": "string"},
+          "base_commit": {"type": "string"},
+          "head_commit": {"type": "string"},
+          "uncommitted_paths": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  }
+}
