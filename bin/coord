@@ -2384,9 +2384,11 @@ def agy_settings(protect: list[str], worker: Path | None = None) -> dict:
     """Per-session agy settings (`--settings`, never saved): sandboxed commands run without asking; anything that
     would leave the sandbox needs approval, which print mode denies; the deny rules below win over everything.
 
-    A research worker (`worker`: its task folder) may write in its task folder without asking, run `coord report`
-    outside the sandbox (allowed by name: agy refuses a line that chains another command onto it), and none of the
-    coordinator's coord commands."""
+    A research worker (`worker`: its task folder) gets that folder, and only that folder, trusted for this session
+    (agy asks "Do you trust the contents of this project?" for every new folder; trust is by exact path, and a
+    `trustedWorkspaces` given in --settings applies without being saved to agy's own settings). It may write in
+    that folder without asking, run `coord report` outside the sandbox (allowed by name: agy refuses a line that
+    chains another command onto it), and none of the coordinator's coord commands."""
     commands = list(REVIEW_DENY_COMMANDS)
     allow: list[str] = []
     if worker:
@@ -2396,11 +2398,14 @@ def agy_settings(protect: list[str], worker: Path | None = None) -> dict:
     deny = [f"command({c})" for c in commands]
     deny += [f"write_file({p})" for p in protect]
     deny += ["read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]
-    return {
+    settings: dict[str, Any] = {
         "enableTerminalSandbox": True,
         "toolPermission": "proceed-in-sandbox",
         "permissions": {"allow": allow, "ask": [], "deny": deny},
     }
+    if worker:
+        settings["trustedWorkspaces"] = [str(worker)]
+    return settings
 
 
 def claude_review_settings() -> dict:

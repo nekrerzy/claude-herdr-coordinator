@@ -185,9 +185,11 @@ def test_worker_settings_allow_only_coord_report_outside_the_sandbox(agy, capsys
                  "command(coord prompt)", "command(coord set)", "unsandboxed(*)", "read_url(*)"):  # fmt: skip
         assert rule in deny, rule
     assert "command(coord)" not in deny  # would shadow the coord report allow
+    assert s["trustedWorkspaces"] == [str(agy.task_dir("rs"))]  # the task folder only: never a repo or home
     assert f"write_file({agy.HOME / 'registry.json'})" in deny and f"write_file({agy.repo})" in deny
     review = agy.agy_settings([])  # the reviewer's settings are unchanged
     assert review["permissions"]["allow"] == [] and "command(coord)" in review["permissions"]["deny"]
+    assert "trustedWorkspaces" not in review
 
 
 def test_launch_writes_agents_md_and_clones_outside_the_repo(agy):
