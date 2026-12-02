@@ -176,7 +176,9 @@ def test_worker_settings_allow_only_coord_report_outside_the_sandbox(agy, capsys
     add(agy)
     s = dry_run(agy, capsys)["settings"]
     assert s["enableTerminalSandbox"] is True and s["toolPermission"] == "proceed-in-sandbox"
-    assert s["permissions"]["allow"] == ["command(coord report)", "unsandboxed(coord report)"]
+    assert s["permissions"]["allow"] == [
+        f"write_file({agy.task_dir('rs')})", "command(coord report)", "unsandboxed(coord report)"
+    ]  # fmt: skip
     deny = s["permissions"]["deny"]
     for rule in ("command(git push)", "command(gh)", "command(aws)", "command(kubectl)", "command(curl)",
                  "command(herdr)", "command(claude)", "command(agy)", "command(coord launch)",

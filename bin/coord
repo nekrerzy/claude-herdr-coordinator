@@ -1471,14 +1471,14 @@ def start_agy_worker(
             "cwd": str(d),
             "env": env,
             "command": ["agy", *args],
-            "settings": agy_settings(protect, worker=True),
+            "settings": agy_settings(protect, worker=d),
             "brief": str(d / "AGENTS.md"),
             "repos": plan,
         }
         print(json.dumps(out, indent=2))
         return
     (d / "tmp").mkdir(parents=True, exist_ok=True)
-    atomic_write(settings, json.dumps(agy_settings(protect, worker=True), indent=2) + "\n")
+    atomic_write(settings, json.dumps(agy_settings(protect, worker=d), indent=2) + "\n")
     reg = load_registry()
     brief = render_brief(reg, reg["tasks"][tid], plan)
     atomic_write(d / "brief.md", brief)
@@ -2380,18 +2380,19 @@ def review_prompt(task: dict, repos: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def agy_settings(protect: list[str], worker: bool = False) -> dict:
+def agy_settings(protect: list[str], worker: Path | None = None) -> dict:
     """Per-session agy settings (`--settings`, never saved): sandboxed commands run without asking; anything that
     would leave the sandbox needs approval, which print mode denies; the deny rules below win over everything.
 
-    A research `worker` may run `coord report` outside the sandbox (allowed by name: agy refuses a line that chains
-    another command onto it), and none of the coordinator's coord commands."""
+    A research worker (`worker`: its task folder) may write in its task folder without asking, run `coord report`
+    outside the sandbox (allowed by name: agy refuses a line that chains another command onto it), and none of the
+    coordinator's coord commands."""
     commands = list(REVIEW_DENY_COMMANDS)
     allow: list[str] = []
     if worker:
         commands.remove("coord")
         commands += [w.removeprefix("Bash(").removesuffix(" *)") for w in WORKER_DENY if w.startswith("Bash(coord ")]
-        allow = ["command(coord report)", "unsandboxed(coord report)"]
+        allow = [f"write_file({worker})", "command(coord report)", "unsandboxed(coord report)"]
     deny = [f"command({c})" for c in commands]
     deny += [f"write_file({p})" for p in protect]
     deny += ["read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]
