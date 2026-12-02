@@ -21,6 +21,9 @@ repo notes, tasks, results and memory stay on your machine and never go into thi
   exceptional = Fable 5.2 / high. The coordinator picks a tier per task. `coord verify` checks the model
   and effort the worker actually ran on against its transcript, and reports `FALLBACK (<model>)` when Claude
   Code's safety classifier moved a flagged request to another model.
+- **Research on Gemini** (`coord task add --readonly --engine agy`): a read-only research task runs on Gemini 4
+  Neon through `agy`, in plan mode and its sandbox, interactive in a Herdr tab like a Claude worker, on scratch
+  clones of the repos. Same brief (as `AGENTS.md`), `result.md` and `coord report`; Claude stays the builder.
 - **Watcher and inbox**: `coord watch` is a deterministic daemon. It follows Herdr events and worker
   reports and appends notifications to `inbox.jsonl`. A background `coord inbox --wait --actionable` in the
   coordinator session wakes it up only for events that need action (a final, blocked or failed report, a
@@ -196,6 +199,7 @@ first.
 | Worker cap, tiers, ports, watcher timing | `policy.json` | see `DEFAULT_POLICY` in `bin/coord` |
 | Herdr binary and socket | `HERDR_BIN_PATH`, `HERDR_SOCKET_PATH` | `herdr`, `~/.config/herdr/herdr.sock` |
 | Claude config dir (transcripts) | `CLAUDE_CONFIG_DIR` | `~/.claude` |
+| agy records (verify for reviews and agy tasks) | `COORD_AGY_DIR` | `~/.gemini/antigravity-cli` |
 
 ## Development
 

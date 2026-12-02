@@ -53,6 +53,7 @@ coord task add ... --ownership "minimal diff; the user owns this code"   # optio
 coord task add --title "..." --repo api --tier complex ...
 coord task add --title "..." --repo web --repo api:read --depends-on t003 ...
 coord task add --title "survey X" --repo api --readonly  # research; shares the checkout
+coord task add --title "survey X" --repo api --readonly --engine agy   # research by Gemini (see below)
 coord launch <task> [--dry-run]                           # worktree + pane + worker + kickoff
 ```
 Repo notes (extra per-repo rules such as access limits) are personal: keep them in `$COORD_HOME/repo-notes/`, never in the toolkit repo; `examples/repo-notes.example.md` shows the format.
@@ -122,6 +123,31 @@ Guardrails (Claude hooks do not run in agy, so they come from the reviewers' own
 - `coord review` is coordinator-only (workers get `Bash(coord review *)` denied and the command refuses `COORD_ROLE=worker`).
 
 `coord verify <task>` adds a line for the latest review: the engine, the requested and the observed model (for agy re-read from its own record, `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl`; `COORD_AGY_DIR` overrides the folder), and OK, MISMATCH or UNVERIFIED. A Claude fallback is shown in brackets; it is not a mismatch.
+
+## Research tasks on Gemini (`--engine agy`)
+A read-only research task can run on Gemini 4 Neon through the `agy` CLI instead of a Claude worker, interactive in a Herdr tab you can watch and type into like any worker. Claude stays the builder: `--engine agy` requires `--readonly`, and code changes always go to Claude workers.
+```bash
+coord task add --title "which coord subcommands have tests" --repo ai-pro --readonly --engine agy [--tier complex]
+coord launch <task> [--dry-run]       # then prompt, show, peek, verify, cancel, close, relaunch as for any worker
+```
+Tiers (`agy_tiers` in `policy.json`): routine = `gemini-4-neon` / medium, complex = `gemini-4-neon` / high, exceptional = `gemini-4-neon` / xhigh. `--model`/`--effort` take an agy base model (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`) and an effort it offers (Carbon has no xhigh), or agy's combined id (`--model gemini-4-neon-high`). `agy models` lists them.
+
+What `coord launch` does for an agy task:
+1. Clones each of the task's repos into `tasks/<id>/repos/<repo>` at the commit checked out in the registered checkout (committed state only; the clone has no remote). The worker never sees or touches the registered checkout. A relaunch keeps the clones; `coord cleanup <task> --yes` removes them.
+2. Writes the brief (the same one a Claude worker gets, with the clone paths and a short "Running in agy" section from `prompts/agy-worker.md`) to `tasks/<id>/brief.md` and `tasks/<id>/AGENTS.md`. The task folder is agy's workspace; nothing is written into a repository.
+3. Writes per-session settings to `$COORD_HOME/agy-settings/<id>.json`, outside the workspace.
+4. Opens tab `<id>` and starts `agy --model <base> --effort <effort> --mode plan --sandbox --settings <file>` in it (Herdr agent kind `agy`; `--conversation <id>` on a relaunch), then sends the kickoff with `herdr agent prompt`, as for Claude. The kickoff ends with `(coord launch <marker>)`, by which coord finds agy's conversation id in its records (agy reports it to Herdr only through Herdr's optional `antigravity-cli` hook).
+
+Guardrails: agy's terminal sandbox lets shell commands see only the workspace (the task folder), with no network. The settings are the reviewer's (see above) with two changes: `coord report` is allowed to run outside the sandbox (`command(coord report)`, `unsandboxed(coord report)`), because `$COORD_HOME` is not visible inside it; and instead of denying all of `coord`, they deny the coordinator's subcommands (the same list as the Claude workers' `--disallowedTools`). agy refuses a line that chains another command onto `coord report` (`coord report … && touch x` was refused in a print-mode test). Every other request to leave the sandbox is denied. Never `--dangerously-skip-permissions`.
+
+What works as for Claude workers, and how:
+- Reports, inbox and wake-ups: the worker runs the same `coord report`; the watcher reads `status.json` as for any worker.
+- `idle_no_report`, `exited`, `blocked_dialog`: from Herdr's screen detection of agy (idle footer, spinner, its permission/question/trust dialogs). An agy pane counts as the worker only while Herdr sees agent kind `agy` in it. Herdr notes that agy can be idle while its own background tasks still run; the worker is told not to use them.
+- `coord verify`: reads the model of agy's last model response from `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl` (`COORD_AGY_DIR` overrides). agy records base model and effort as one id (`gemini-4-neon-medium`); coord splits it and compares both: OK, MISMATCH, or UNVERIFIED when there is no response yet or the conversation was not found. `coord status`/`show` show the same check, the context and token use (`input_tokens` + `cache_read_tokens` of the last response; usage sums `input_tokens`, `cache_read_tokens`, `output_tokens`).
+- `coord prompt`, `peek`, `cancel`, `close` (Esc, `/exit`, then Ctrl+C) work on the agy pane through Herdr.
+- `coord relaunch` resumes the conversation with `agy --conversation <id>` (a fresh one when the id was never found or `--fresh`).
+
+Gaps: no session hooks in agy, so nobody reminds an agy worker that a report is due at the end of its turn: the watcher's `idle_no_report` is the signal. No coord-ui guardrails (they are a Claude Code mod); the sandbox and settings replace them. No web access during research (URL tools are denied and the sandbox has no network). `coord review` does not apply (no branch to review): read `result.md` yourself.
 
 ## Workstreams
 A workstream is a project tracked over time. Its ledger (`$COORD_HOME/streams/<name>/ledger.md`, sections `Next`, `State`, `Decisions`, `Facts`, `Log`) is the durable record; `stream.json` holds name, description, repos and created.
@@ -204,7 +230,7 @@ Claude Code asks once per **repository** (worktrees inherit the main repo's trus
 Workers also get their task folder with `--add-dir`, and Claude Code asks about that folder too ("Adding a new directory") unless it or a folder above it is trusted. Trust `$COORD_HOME/tasks` once: run `claude` in that folder and accept the dialog. Until then every launch stops there; `coord launch` names the dialog and `coord doctor` warns about it (it reads the trust records in `~/.claude.json`, and says nothing when it cannot read them).
 
 ## Files
-`$COORD_HOME/registry.json` (coordinator-owned), `project.json` (a project home: name, repos it writes, start folder), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (plus `.report-due` while a report is owed, and after `coord review` `review.json`, `review.md` and `review/<run>/` with that run's prompt, settings, schema and reviewer logs), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md}`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
+`$COORD_HOME/registry.json` (coordinator-owned), `project.json` (a project home: name, repos it writes, start folder), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (an agy task adds `AGENTS.md` and `repos/<repo>` clones, and `agy-settings/<id>.json` sits in the home; plus `.report-due` while a report is owed, and after `coord review` `review.json`, `review.md` and `review/<run>/` with that run's prompt, settings, schema and reviewer logs), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md}`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
 
 ## Demo
 `scripts/demo-setup.sh` creates disposable repos in `$COORD_DEMO_DIR` (default `~/coord-demo`) and `COORD_HOME=~/.local/share/coord-demo`. Remove the demo when done (after `coord watch stop` with that COORD_HOME): close the `coord-demo` Herdr tab, then delete the demo dir and `~/.local/share/coord-demo`.

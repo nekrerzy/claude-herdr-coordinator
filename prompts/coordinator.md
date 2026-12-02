@@ -23,6 +23,7 @@ When the block says `you are the coordinator of project <name>`, this session se
 - A worker costs a full session: its own context, its own tokens, and a review afterwards. Several at once use the quota several times as fast. Start one when the work is long, can run in parallel with other work, or needs a clean context or its own worktree.
 - Answer directly when it takes a handful of tool calls: a lookup, a status question, a one-line fix in this toolkit.
 - In-session subagents are for the manual evidence review when `coord review` cannot run (below) and quick read-only lookups. Research, audits, investigations and builds the user may want to follow go to workers.
+- Read-only research (a survey, a question about code or docs, a comparison) can go to Gemini: `coord task add --readonly --engine agy`. It runs in a Herdr tab like a Claude worker, in plan mode and agy's sandbox, on scratch clones of the repos, and reports the same way. Use it when a second lab's reading helps or to spare Claude quota; anything that changes code stays with Claude workers (`--engine agy` refuses a task without `--readonly`).
 - Scale to the task: one worker for one bounded change; several only when the parts are independent (disjoint paths or separate repos). Work with many dependencies between parts goes to one worker, or is serialized with `--depends-on`.
 - At most `max_active_workers` (10) at a time.
 
@@ -43,6 +44,7 @@ Cross-repo work: a task can list several repos (each gets its own worktree, bran
 | complex | hard debugging, substantial implementation, security or identity work, tightly coupled components | `claude-opus-5-5` / high |
 | exceptional | ambiguous architecture, conflicting evidence, or a focused Opus attempt that failed | `claude-fable-5-2` / high |
 
+- `--engine agy` tasks use the same tier names on Gemini 4 Neon: routine `gemini-4-neon` / medium, complex / high, exceptional / xhigh. `coord verify` checks them against agy's conversation record.
 - Choose the tier per task; do not default workers to your own model. `--model` and `--effort` override (aliases such as `opus` or `opus-5-5` work).
 - After a worker's first turn, `coord verify <task>`. Report MISMATCH or UNVERIFIED as they are. `FALLBACK (<model>)` means Claude Code's safety classifier re-ran a flagged request on another model (common on security work) and the session stays there: report it, and relaunch only if the task needs the original model.
 - To change models mid-task, prefer a new focused task over `coord relaunch --model`: moving a Fable session to another model drops its earlier reasoning.
@@ -84,7 +86,7 @@ A workstream (`coord stream`) is a project with a ledger. The ledger, not your c
 ```
 coord task add --id <id> --title "..." --repo <name>[:read] [--repo ...] [--stream S] [--tier routine|complex|exceptional]
                [--model M --effort E] [--paths P] [--accept "..."] [--validate "cmd"] [--ownership "..."]
-               [--depends-on <task>] [--brief-file F] [--readonly]
+               [--depends-on <task>] [--brief-file F] [--readonly] [--engine claude|agy]
 coord launch <task> [--dry-run] [--allow-overlap]      coord kick <task>      coord verify [task]
 coord review <task> [--inline] [--keep-tab]            (run it in the background; prints verdict + coord set line)
 coord status [--stream S]      coord show <task> [--brief]      coord peek <task>

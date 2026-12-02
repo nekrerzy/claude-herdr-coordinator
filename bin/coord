@@ -57,6 +57,14 @@ MODEL_ALIASES = {  # stored as the full id, so `coord verify` compares like with
     "fable": "claude-fable-5-2",
     "haiku": "claude-haiku-5-5",
 }
+ENGINES = ("claude", "agy")  # who runs a task's worker: a Claude Code session, or Gemini through agy (read-only)
+# agy base models and the efforts each accepts, from `agy models` (agy 1.5.21). agy takes `--model <base> --effort <e>`
+# and records the pair as one id, `<base>-<effort>` (e.g. gemini-4-neon-medium), in its conversation transcript.
+AGY_MODELS = {
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+}
 TASK_STATES = ("planned", "running", "blocked", "ready_for_review", "validated", "failed", "cancelled")
 TERMINAL_STATES = ("validated", "cancelled")
 IN_FLIGHT_STATES = ("running", "blocked")  # a worker is still changing files
@@ -127,6 +135,11 @@ DEFAULT_POLICY: dict[str, Any] = {
         "routine": {"model": "claude-sonnet-5-5", "effort": "medium"},
         "complex": {"model": "claude-opus-5-5", "effort": "high"},
         "exceptional": {"model": "claude-fable-5-2", "effort": "high"},
+    },
+    "agy_tiers": {  # tiers for `--engine agy` research tasks
+        "routine": {"model": "gemini-4-neon", "effort": "medium"},
+        "complex": {"model": "gemini-4-neon", "effort": "high"},
+        "exceptional": {"model": "gemini-4-neon", "effort": "xhigh"},
     },
     "advisor": "disabled",
     "worktree_root": None,  # None: $COORD_HOME/worktrees (env COORD_WORKTREE_ROOT overrides)
@@ -282,8 +295,10 @@ def normalize_model(model: str) -> str:
     return f"claude-{model}" if f"claude-{model}" in KNOWN_MODELS else model
 
 
-def resolve_model(policy: dict, tier: str, model: str | None, effort: str | None) -> dict:
+def resolve_model(policy: dict, tier: str, model: str | None, effort: str | None, engine: str = "claude") -> dict:
     """Resolve tier defaults plus explicit overrides; reject unsupported values."""
+    if engine == "agy":
+        return resolve_agy_model(policy, tier, model, effort)
     if tier not in policy["tiers"]:
         tiers = ", ".join(f"{k} ({v['model']} / {v['effort']})" for k, v in sorted(policy["tiers"].items()))
         raise CoordError(f"unknown tier {tier!r}; tiers: {tiers}")
@@ -303,6 +318,38 @@ def resolve_model(policy: dict, tier: str, model: str | None, effort: str | None
         "effort": chosen_effort,
         "source": "override" if (model or effort) else f"tier:{tier}",
     }
+
+
+def resolve_agy_model(policy: dict, tier: str, model: str | None, effort: str | None) -> dict:
+    """The agy base model and effort for a tier; `--model gemini-4-neon-high` is read as base + effort."""
+    tiers = policy.get("agy_tiers") or DEFAULT_POLICY["agy_tiers"]
+    if tier not in tiers:
+        names = ", ".join(f"{k} ({v['model']} / {v['effort']})" for k, v in sorted(tiers.items()))
+        raise CoordError(f"unknown tier {tier!r}; agy tiers: {names}")
+    if model and model not in AGY_MODELS:
+        base, _, suffix = model.rpartition("-")
+        if base in AGY_MODELS and suffix in AGY_MODELS[base]:
+            if effort and effort != suffix:
+                raise CoordError(f"--model {model} already names effort {suffix}; drop --effort {effort}")
+            model, effort = base, suffix
+    chosen_model = model or tiers[tier]["model"]
+    chosen_effort = effort or tiers[tier]["effort"]
+    if chosen_model not in AGY_MODELS:
+        raise CoordError(f"unknown agy model {chosen_model!r}; known: {', '.join(AGY_MODELS)}")
+    if chosen_effort not in AGY_MODELS[chosen_model]:
+        raise CoordError(
+            f"agy model {chosen_model} takes effort {', '.join(AGY_MODELS[chosen_model])}, not {chosen_effort!r}"
+        )
+    return {
+        "tier": tier,
+        "model": chosen_model,
+        "effort": chosen_effort,
+        "source": "override" if (model or effort) else f"tier:{tier}",
+    }
+
+
+def task_engine(task: dict) -> str:
+    return task.get("engine") or "claude"  # tasks added before engines existed are Claude tasks
 
 
 # ---------------------------------------------------------------- registry
@@ -570,7 +617,7 @@ def live_state(task: dict, agents: dict[str, dict]) -> tuple[str, int | None]:
     if not pane:
         return "none", None
     agent = agents.get(pane)
-    if agent and agent.get("agent") == "claude":
+    if agent and agent.get("agent") == task_engine(task):  # Herdr's agent kinds include "claude" and "agy"
         reported = (agent.get("agent_session") or {}).get("value")
         expected = worker.get("session_id")
         if reported and expected and reported != expected:
@@ -652,6 +699,90 @@ def observe_session(session_id: str | None) -> dict:
         keys = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
         out["usage"] = {k: sum(int(u.get(k) or 0) for u in usage_by_request.values()) for k in keys}
     return out
+
+
+def agy_transcript(conversation: str | None) -> Path | None:
+    if not conversation:
+        return None
+    path = AGY_DIR / "brain" / conversation / ".system_generated" / "logs" / "transcript.jsonl"
+    return path if path.exists() else None
+
+
+def split_agy_model(model_id: str | None) -> tuple[str | None, str | None]:
+    """`gemini-4-neon-medium` -> (`gemini-4-neon`, `medium`): agy records base model and effort as one id."""
+    base, _, suffix = (model_id or "").rpartition("-")
+    if base in AGY_MODELS and suffix in EFFORTS:
+        return base, suffix
+    return model_id, None
+
+
+def observe_agy(conversation: str | None) -> dict:
+    """observe_session's fields for an agy conversation, from agy's own transcript: each PLANNER_RESPONSE line is
+    one model request with `model` (`<base>-<effort>`), `input_tokens` (uncached), `cache_read_tokens` and
+    `output_tokens`."""
+    path = agy_transcript(conversation)
+    out: dict[str, Any] = {
+        "transcript": str(path) if path else None,
+        "model": None,
+        "effort": None,
+        "model_id": None,
+        "advisor": None,
+        "turns": 0,
+        "usage": None,
+        "context": None,
+        "fallback_from": [],
+    }
+    responses = [e for e in read_jsonl(path) if e.get("type") == "PLANNER_RESPONSE"] if path else []
+    models = [e["model"] for e in responses if e.get("model")]
+    if models:
+        out["model_id"] = models[-1]
+        out["model"], out["effort"] = split_agy_model(models[-1])
+    if responses:
+        out["turns"] = len(responses)
+        keys = ("input_tokens", "output_tokens", "cache_read_tokens")
+        out["usage"] = {k: sum(int(e.get(k) or 0) for e in responses) for k in keys}
+        last = responses[-1]
+        tokens = int(last.get("input_tokens") or 0) + int(last.get("cache_read_tokens") or 0)
+        out["context"] = {"tokens": tokens, "window": context_window(out["model"])}
+    return out
+
+
+def find_agy_conversation(marker: str, since: float) -> str | None:
+    """The agy conversation whose first user message carries `marker` (the kickoff names it). agy only reports its
+    conversation id to Herdr through an optional hook, so coord finds it in agy's own records."""
+    for path in (AGY_DIR / "brain").glob("*/.system_generated/logs/transcript.jsonl"):
+        try:
+            if path.stat().st_mtime < since - 300:
+                continue
+            with open(path) as fh:
+                first = json.loads(fh.readline() or "{}")
+        except (OSError, ValueError):
+            continue
+        if marker in str(first.get("content") or ""):
+            return path.parents[2].name
+    return None
+
+
+def worker_session(task: dict) -> str | None:
+    """The worker's session id: Claude's session id, or the agy conversation id (found and stored on first use)."""
+    worker = task.get("worker") or {}
+    if worker.get("session_id") or task_engine(task) != "agy" or not worker.get("agy_marker"):
+        return worker.get("session_id")
+    since = iso_age(worker.get("launched"))
+    conv = find_agy_conversation(worker["agy_marker"], time.time() - (since or 0))
+    if conv and os.environ.get("COORD_ROLE") != "worker":  # the registry is the coordinator's to write
+        with registry_edit() as reg:
+            t = reg["tasks"].get(task["id"])
+            if t and (t.get("worker") or {}).get("agy_marker") == worker["agy_marker"]:
+                t["worker"]["session_id"] = conv
+        worker["session_id"] = conv
+    return conv
+
+
+def observe_worker(task: dict) -> dict:
+    """Observed model/effort/usage of a task's worker, whichever engine runs it."""
+    session = worker_session(task)
+    return observe_agy(session) if task_engine(task) == "agy" else observe_session(session)
 
 
 def context_window(model: str | None) -> int:
@@ -740,7 +871,15 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
                 )
         else:
             lines += [f"- **{p['repo']}** (read-only) — `{p['path']}`; do not modify."]
+            if p.get("clone_of"):
+                at = f" at commit `{p['head'][:12]}`" if p.get("head") else ""
+                lines.append(
+                    f"  - a scratch clone of `{p['clone_of']}`{at}: its committed state; uncommitted changes "
+                    "in that checkout are not in it"
+                )
         for ins in repo.get("instructions", []):
+            if p.get("clone_of") and Path(ins).is_relative_to(p["clone_of"]):  # the clone's copy is what agy sees
+                ins = str(Path(p["path"]) / Path(ins).relative_to(p["clone_of"]))
             lines.append(f"  - read repo instructions first: `{ins}`")
     lines += [
         "",
@@ -766,6 +905,8 @@ def render_brief(reg: dict, task: dict, plan: list[dict]) -> str:
         "",
     ]
     lines.append((TOOL_DIR / "prompts" / "worker.md").read_text())
+    if task_engine(task) == "agy":
+        lines.append((TOOL_DIR / "prompts" / "agy-worker.md").read_text())
     return "\n".join(lines)
 
 
@@ -898,7 +1039,15 @@ def cmd_repo_list(args: argparse.Namespace) -> None:
 def cmd_task_add(args: argparse.Namespace) -> None:
     guard_not_worker()
     policy = load_policy()
-    sel = resolve_model(policy, args.tier, args.model, args.effort)
+    if args.engine == "agy":
+        if not args.readonly:
+            raise CoordError(
+                "--engine agy is for read-only research: add --readonly (agy workers never edit a repo; "
+                "code changes stay with Claude workers)"
+            )
+        if args.permission_mode:
+            raise CoordError("--permission-mode is a Claude Code setting; agy workers always run in plan mode")
+    sel = resolve_model(policy, args.tier, args.model, args.effort, args.engine)
     if args.permission_mode and args.permission_mode not in ("acceptEdits", "auto", "manual", "dontAsk", "plan"):
         raise CoordError("permission mode must be acceptEdits|auto|manual|dontAsk|plan (bypass is not allowed)")
     brief_extra = Path(args.brief_file).expanduser().read_text() if args.brief_file else ""
@@ -930,6 +1079,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "id": tid,
             "seq": seq,
             "title": args.title,
+            "engine": args.engine,
             "initiative": None,  # kept in the record: older versions of coord read it
             "stream": args.stream,
             "objective": args.objective,
@@ -958,7 +1108,8 @@ def cmd_task_add(args: argparse.Namespace) -> None:
         reg["tasks"][tid] = task
     task_dir(tid).mkdir(parents=True, exist_ok=True)
     log_event("task_added", tid, args.title)
-    print(f"{tid}  {sel['model']} / {sel['effort']} ({task['model_source']})")
+    engine = " [agy]" if args.engine == "agy" else ""
+    print(f"{tid}  {sel['model']} / {sel['effort']} ({task['model_source']}){engine}")
 
 
 def cmd_task_set(args: argparse.Namespace) -> None:
@@ -976,9 +1127,10 @@ def cmd_task_set(args: argparse.Namespace) -> None:
             print(f"{task['id']}: {name} (read-only) -> {entry['path']}")
         if not (args.tier or args.model or args.effort):
             return
-        sel = resolve_model(policy, args.tier or task["tier"], args.model, args.effort)
+        engine = task_engine(task)
+        sel = resolve_model(policy, args.tier or task["tier"], args.model, args.effort, engine)
         if not (args.model or args.effort):
-            sel = resolve_model(policy, sel["tier"], None, None)
+            sel = resolve_model(policy, sel["tier"], None, None, engine)
         before = (task["model"], task["effort"])
         task.update(tier=sel["tier"], model=sel["model"], effort=sel["effort"], model_source=sel["source"])
         task["escalations"].append(
@@ -1139,10 +1291,13 @@ def start_worker(
                     ensure_worktree(p)
             with registry_edit() as reg:
                 reg["tasks"][tid]["worktrees"] = [p for p in plan if p["mode"] == "edit"]
+    agent_name = f"{policy['agent_prefix']}{task['seq']:03d}-{slugify(task['title'], 24)}"[:32]
+    if task_engine(task) == "agy":
+        start_agy_worker(task, plan, agent_name, resume=resume, kickoff=kickoff, dry_run=dry_run)
+        return
     cwd = next((p["worktree"] for p in plan if p["mode"] == "edit"), plan[0].get("path"))
     d = task_dir(tid)
     session_id = resume or str(uuid.uuid4())
-    agent_name = f"{policy['agent_prefix']}{task['seq']:03d}-{slugify(task['title'], 24)}"[:32]
     claude_args = ["--model", task["model"], "--effort", task["effort"], "--name", tid, "--add-dir", str(d)]
     if resume and transcript_path(resume):
         claude_args += ["--resume", resume]
@@ -1197,14 +1352,22 @@ def start_worker(
             print(
                 f"note: {p['source']} has uncommitted changes the worker will NOT see: {len(p['source_dirty'])} path(s)"
             )
-    ensure_workers_tab(policy)
+    worker = {"session_id": session_id, "resumed_from": resume}
+    open_worker(task, "claude", agent_name, cwd, env, claude_args, worker, kickoff)
+
+
+def open_worker(
+    task: dict, kind: str, agent_name: str, cwd: str, env: dict, args: list[str], worker: dict, kickoff: str | None
+) -> None:
+    """Open the worker's tab, record the worker, start the agent (`kind`: a Herdr agent kind) and kick it."""
+    tid = task["id"]
+    ensure_workers_tab(load_policy())
     tab, pane = new_worker_tab(tid, cwd, env)
     worker = {
         "agent_name": agent_name,
         "pane_id": pane,
         "tab_id": tab,
-        "session_id": session_id,
-        "resumed_from": resume,
+        **worker,
         "cwd": cwd,
         "model": task["model"],
         "effort": task["effort"],
@@ -1224,13 +1387,13 @@ def start_worker(
             "start",
             agent_name,
             "--kind",
-            "claude",
+            kind,
             "--pane",
             pane,
             "--timeout",
             "90000",
             "--",
-            *claude_args,
+            *args,
             timeout=120,
         )
     except CoordError as exc:
@@ -1239,6 +1402,90 @@ def start_worker(
             set_state(reg["tasks"][tid], "blocked", f"worker start: {exc}")
         raise CoordError(f"{exc}. {start_failure_hint(tid, pane)}") from None
     kick(tid, kickoff)
+
+
+# ------------------------------------------------------------- agy workers
+# `--engine agy`: a read-only research task run by Gemini through agy, interactive in a Herdr tab like a Claude
+# worker. agy runs in plan mode under its terminal sandbox, whose shell sees only its workspace: the task folder,
+# with scratch clones of the task's repos in repos/<name>, the brief as AGENTS.md and its result/progress files.
+# `coord report` is the one command allowed to run outside the sandbox (COORD_HOME is not visible inside it).
+
+
+def agy_settings_path(tid: str) -> Path:
+    """Outside the task folder (agy's workspace), so the worker cannot rewrite its own guardrails."""
+    return HOME / "agy-settings" / f"{tid}.json"
+
+
+def clone_for_agy(src: str, dest: Path) -> str:
+    """A scratch clone of a read-only repo at its checked-out commit, kept across relaunches; returns that commit."""
+    if not dest.exists():
+        head = git(src, "rev-parse", "HEAD")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        git(dest.parent, "clone", "--quiet", "--no-hardlinks", src, dest.name)
+        git(dest, "checkout", "--quiet", "--detach", head)
+        git(dest, "remote", "remove", "origin")  # nothing to push to
+    return git(dest, "rev-parse", "HEAD")
+
+
+def agy_kickoff(tid: str) -> str:
+    return (
+        f"You are a coord worker for task {tid}. Your brief is AGENTS.md in the current folder "
+        f"({task_dir(tid) / 'AGENTS.md'}): read it in full, then carry it out now, following its Worker protocol "
+        "section. This is read-only research: do the work directly, do not stop at an implementation plan and do "
+        "not wait for approval."
+    )
+
+
+def start_agy_worker(
+    task: dict, plan: list[dict], agent_name: str, *, resume: str | None, kickoff: str | None, dry_run: bool
+) -> None:
+    """Clones, AGENTS.md, per-session settings, then `agy` in plan mode and sandbox in a tab of its own."""
+    tid = task["id"]
+    d = task_dir(tid)
+    for p in plan:  # agy reads clones, never the registered checkout
+        p.update(clone_of=p["path"], path=str(d / "repos" / p["repo"]))
+        if not dry_run:
+            p["head"] = clone_for_agy(p["clone_of"], Path(p["path"]))
+    settings = agy_settings_path(tid)
+    protect = sorted({str(HOME / "registry.json"), str(settings.parent), str(TOOL_DIR), *(p["clone_of"] for p in plan)})
+    args = ["--model", task["model"], "--effort", task["effort"], "--mode", "plan", "--sandbox"]
+    args += ["--settings", str(settings)]
+    resumable = bool(resume and (AGY_DIR / "brain" / resume).is_dir())
+    if resumable:
+        args += ["--conversation", resume]
+    env = {
+        "COORD_HOME": str(HOME),
+        "COORD_TASK_ID": tid,
+        "COORD_ROLE": "worker",
+        "COORD_PORT_BASE": str(task["port_base"]),
+        "TMPDIR": str(d / "tmp"),
+        "PATH": os.environ.get("PATH", ""),  # `coord report` must resolve in the tab, as for `coord review`
+    }
+    if current_project():
+        env["COORD_PROJECT"] = current_project()
+    if dry_run:
+        out = {
+            "task": tid,
+            "engine": "agy",
+            "agent_name": agent_name,
+            "cwd": str(d),
+            "env": env,
+            "command": ["agy", *args],
+            "settings": agy_settings(protect, worker=True),
+            "brief": str(d / "AGENTS.md"),
+            "repos": plan,
+        }
+        print(json.dumps(out, indent=2))
+        return
+    (d / "tmp").mkdir(parents=True, exist_ok=True)
+    atomic_write(settings, json.dumps(agy_settings(protect, worker=True), indent=2) + "\n")
+    reg = load_registry()
+    brief = render_brief(reg, reg["tasks"][tid], plan)
+    atomic_write(d / "brief.md", brief)
+    atomic_write(d / "AGENTS.md", brief)  # agy reads AGENTS.md from its workspace; the task folder is never a repo
+    marker = uuid.uuid4().hex[:12]  # in the kickoff: finds agy's conversation id in its records (worker_session)
+    worker = {"session_id": resume if resumable else None, "resumed_from": resume, "agy_marker": marker}
+    open_worker(task, "agy", agent_name, str(d), env, args, worker, kickoff)
 
 
 def start_failure_hint(tid: str, pane: str) -> str:
@@ -1297,10 +1544,14 @@ def kick(task_id: str, kickoff: str | None = None) -> None:
     except CoordError:
         agent = {}
     text = kickoff or (
-        f"You are a coord worker for task {tid}. Read your brief at "
+        agy_kickoff(tid)
+        if task_engine(task) == "agy"
+        else f"You are a coord worker for task {tid}. Read your brief at "
         f"{task_dir(tid) / 'brief.md'} in full, then carry it out now, following its "
         "Worker protocol section."
     )
+    if worker.get("agy_marker"):
+        text += f" (coord launch {worker['agy_marker']})"
     try:
         herdr(
             "agent",
@@ -1330,6 +1581,13 @@ def kick(task_id: str, kickoff: str | None = None) -> None:
             w["session_id"] = w.get("session_id") or reported
         set_state(t, "running", f"launched {w['agent_name']} in {w['pane_id']} ({status})")
     log_event("launched", tid, f"{worker['agent_name']} {status}", pane=worker["pane_id"])
+    if task_engine(task) == "agy" and not worker.get("session_id"):
+        for _ in range(5):  # agy writes its conversation record once the turn starts
+            if worker_session(load_registry()["tasks"][tid]):
+                break
+            time.sleep(1)
+        task = load_registry()["tasks"][tid]
+        worker = task["worker"]
     print(
         f"{tid}: {worker['agent_name']} pane={worker['pane_id']} session={worker.get('session_id')} "
         f"{task['model']}/{task['effort']} [{status}]"
@@ -1493,7 +1751,7 @@ def cmd_relaunch(args: argparse.Namespace) -> None:
         check_capacity(load_registry(), task, live_agents(), policy, args.allow_overlap)
         before = (task["model"], task["effort"])
         if args.model or args.effort or args.tier:
-            sel = resolve_model(policy, args.tier or task["tier"], args.model, args.effort)
+            sel = resolve_model(policy, args.tier or task["tier"], args.model, args.effort, task_engine(task))
             with registry_edit() as reg:
                 t = reg["tasks"][tid]
                 t.update(tier=sel["tier"], model=sel["model"], effort=sel["effort"], model_source=sel["source"])
@@ -1652,7 +1910,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         live, _ = live_state(task, agents)
         report = read_report(tid) or {}
         worker = task.get("worker") or {}
-        obs = observe_session(worker.get("session_id")) if worker else {}
+        obs = observe_worker(task) if worker else {}
         model = short_model(task["model"])
         if obs.get("model"):
             model += " ✓" if obs["model"] == task["model"] else f" ≠{short_model(obs['model'])}!"
@@ -1734,7 +1992,7 @@ def show_brief(task: dict, live: str) -> None:
     tid = task["id"]
     report = read_report(tid) or {}
     worker = task.get("worker") or {}
-    obs = observe_session(worker.get("session_id")) if worker else {"model": None, "effort": None}
+    obs = observe_worker(task) if worker else {"model": None, "effort": None}
     print(f"# {tid}: {task['title']}\nstate={task['state']} live={live} report={report.get('state', '-')}")
     verdict = verify_verdict(task, obs)
     print(f"model: {task['model']}/{task['effort']} observed {obs['model']}/{obs['effort']} -> {verdict}")
@@ -1778,7 +2036,7 @@ def cmd_show(args: argparse.Namespace) -> None:
     if task.get("escalation_of"):
         print(f"escalation of: {task['escalation_of']}")
     if worker:
-        obs = observe_session(worker.get("session_id"))
+        obs = observe_worker(task)
         print(
             f"worker: {worker['agent_name']} pane={worker['pane_id']} session={worker.get('session_id')} "
             f"status={worker.get('status')}\nobserved: model={obs['model']} effort={obs['effort']} "
@@ -1852,13 +2110,17 @@ def cmd_verify(args: argparse.Namespace) -> None:
         w = task["worker"]
         agent = agents.get(w["pane_id"]) or {}
         herdr_sid = (agent.get("agent_session") or {}).get("value")
-        obs = observe_session(w.get("session_id") or herdr_sid)
+        if task_engine(task) == "agy":  # agy's transcript records `<base>-<effort>`; Herdr knows the id only via a hook
+            recorded = worker_session(task)
+            obs = observe_agy(recorded or herdr_sid)
+            seen = f"{obs['model']}/{obs['effort']} ({obs['model_id']}, {obs['transcript'] or 'no transcript'})"
+            where = f"conversation recorded={recorded} herdr={herdr_sid}"
+        else:
+            obs = observe_session(w.get("session_id") or herdr_sid)
+            seen = f"{obs['model']}/{obs['effort']} advisor={obs['advisor'] or 'off'}"
+            where = f"session recorded={w.get('session_id')} herdr={herdr_sid}"
         verdict = verify_verdict(task, obs)
-        print(
-            f"{tid}: requested {task['model']}/{task['effort']} | observed {obs['model']}/{obs['effort']} "
-            f"advisor={obs['advisor'] or 'off'} | session recorded={w.get('session_id')} herdr={herdr_sid} "
-            f"-> {verdict}"
-        )
+        print(f"{tid}: requested {task['model']}/{task['effort']} | observed {seen} | {where} -> {verdict}")
         if obs["model"]:
             with registry_edit() as r2:
                 r2["tasks"][tid]["worker"]["observed"] = {
@@ -2118,16 +2380,25 @@ def review_prompt(task: dict, repos: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def agy_settings(protect: list[str]) -> dict:
+def agy_settings(protect: list[str], worker: bool = False) -> dict:
     """Per-session agy settings (`--settings`, never saved): sandboxed commands run without asking; anything that
-    would leave the sandbox needs approval, which print mode denies; the deny rules below win over everything."""
-    deny = [f"command({c})" for c in REVIEW_DENY_COMMANDS]
+    would leave the sandbox needs approval, which print mode denies; the deny rules below win over everything.
+
+    A research `worker` may run `coord report` outside the sandbox (allowed by name: agy refuses a line that chains
+    another command onto it), and none of the coordinator's coord commands."""
+    commands = list(REVIEW_DENY_COMMANDS)
+    allow: list[str] = []
+    if worker:
+        commands.remove("coord")
+        commands += [w.removeprefix("Bash(").removesuffix(" *)") for w in WORKER_DENY if w.startswith("Bash(coord ")]
+        allow = ["command(coord report)", "unsandboxed(coord report)"]
+    deny = [f"command({c})" for c in commands]
     deny += [f"write_file({p})" for p in protect]
     deny += ["read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)", "unsandboxed(*)"]
     return {
         "enableTerminalSandbox": True,
         "toolPermission": "proceed-in-sandbox",
-        "permissions": {"allow": [], "ask": [], "deny": deny},
+        "permissions": {"allow": allow, "ask": [], "deny": deny},
     }
 
 
@@ -2619,6 +2890,10 @@ def cmd_cleanup(args: argparse.Namespace) -> None:
             continue
         git(w["source"], "worktree", "remove", w["worktree"])  # refuses if the worktree is dirty
         print(f"removed {w['worktree']} (branch {w['branch']} kept)")
+    clones = task_dir(task["id"]) / "repos"
+    if task_engine(task) == "agy" and clones.is_dir():
+        shutil.rmtree(clones)
+        print(f"removed the agy worker's scratch clones {clones} (result.md and the brief are kept)")
 
 
 def archivable(reg: dict, days: float) -> list[str]:
@@ -4504,6 +4779,12 @@ def build_parser() -> argparse.ArgumentParser:
     ta.add_argument("--brief-file")
     ta.add_argument("--permission-mode")
     ta.add_argument("--readonly", action="store_true")
+    ta.add_argument(
+        "--engine",
+        choices=ENGINES,
+        default="claude",
+        help="claude (default) or agy: Gemini through agy, for read-only research (needs --readonly)",
+    )
     ta.set_defaults(fn=cmd_task_add)
     ts = t.add_parser("set", help="override model/effort/tier for the next launch")
     ts.add_argument("task")
