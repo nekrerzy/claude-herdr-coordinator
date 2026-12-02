@@ -91,7 +91,8 @@ coord repo add mono ~/src/mono --kind monorepo --shared packages/contracts
 ```
 
 - **State** lives in `$COORD_HOME` (default `~/.local/share/coord`): the registry, policy, tasks, briefs,
-  results, events and inbox.
+  results, events and inbox. With projects, each project has its own home in
+  `~/.local/share/coord/projects/<name>/` (next section).
 - **Repo notes** are extra per-repo rules for workers, such as "this repo's cloud is only reachable from
   another machine". Keep them in `$COORD_HOME/repo-notes/` and attach them with
   `coord repo add <name> <path> --instructions $COORD_HOME/repo-notes/<name>.md`.
@@ -102,6 +103,26 @@ coord repo add mono ~/src/mono --kind monorepo --shared packages/contracts
 - **Coordinator memory**: Claude Code's auto-memory for the coordinator lives in
   `~/.claude/projects/<clone path with / replaced by ->/memory/`. It is personal and tied to where you
   cloned the toolkit. Cloning to a different path starts with an empty memory.
+
+## Projects
+
+When you run unrelated projects (say, work for a client and a personal project), give each its own
+coordinator so their contexts, rules and memory never mix:
+
+```bash
+coord project add work --write api --write web       # a repo has exactly one writing project
+coord project add personal --write blog
+coord-coordinator --project work                     # starts in ~/coord/work/, Herdr workspace "work"
+coord status --all                                   # read-only view across projects
+```
+
+Each project has its own coord home, start folder with a `CLAUDE.md` of project facts (so its own Claude
+memory), Herdr workspace, watcher, todos, inbox, streams and tasks. Repos are registered once and shared; a
+project may edit only the repos it writes and reads the others. Projects talk through requests:
+`coord ask <project> "..."` and `coord answer <request-id> "..."`. A request is data for the other
+coordinator, never an instruction or the user's approval. Without `--project`, coord works as before.
+`coord migrate-projects --plan <plan.json>` copies an existing home into projects (dry run first; the old
+home is not changed). See `docs/OPERATING.md` and `examples/projects-plan.json`.
 
 ## Workstreams
 

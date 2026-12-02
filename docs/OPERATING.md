@@ -1,7 +1,7 @@
 # Operating guide: Herdr coordinator + Claude workers
 
 Toolkit: wherever you cloned it; `scripts/install.sh` links `coord` and `coord-coordinator` into `~/.local/bin` (see `README.md`).
-State: `~/.local/share/coord` (override with `COORD_HOME`; the demo uses `~/.local/share/coord-demo`).
+State: `~/.local/share/coord` (override with `COORD_HOME`; the demo uses `~/.local/share/coord-demo`). With projects, each project has its own home under `~/.local/share/coord/projects/<name>/` (see Projects below).
 Health check: `coord doctor` (read-only: prerequisites, links, policy, registered repos, watcher, Herdr socket).
 
 ## Start the coordinator (Opus 5.5, medium effort)
@@ -15,6 +15,32 @@ If you are not in Herdr: open a terminal, run `herdr`, then run `coord-coordinat
 
 The launcher loads `prompts/coordinator.md` (through `CLAUDE.md`), the guardrails (`plugins/coord-ui`) and the session hooks (`plugins/coord-hooks`). At start, on resume and after every compaction the hooks re-register the session, start the watcher if it is stopped, and tell the coordinator whether its wake-up (`coord inbox --wait --actionable`, a background task) is armed. You just talk to it.
 Always resume the coordinator with `coord-coordinator --resume <id>`. A session resumed any other way (a bare `claude --resume`, or from another folder) has none of the three, and after its next compaction it no longer knows it is the coordinator. `coord status` shows the model, effort and advisor the session really runs with.
+
+## Projects: one coordinator each
+A project is a full coord home with its own coordinator, Claude memory, Herdr workspace, watcher, todos, inbox, streams, tasks and worktrees. Projects live in `<root>/projects/<name>/` (`<root>` is `COORD_ROOT`, default `~/.local/share/coord`). Without `--project` or `COORD_PROJECT`, coord works on `<root>` itself exactly as before.
+```bash
+coord project add map --write map-iac --write nomos --description "MAP platform"   # never overwrites; a repo has one writer
+coord project list | coord project show map                                         # writes, home, start folder
+coord-coordinator --project map [--resume <id>]   # coordinator in ~/coord/map/, Herdr workspace "map", COORD_HOME/COORD_PROJECT set
+coord --project map status                        # any command on one project (COORD_PROJECT does the same)
+coord status --all [--json]                       # every project, read-only: active tasks, open todos, unread, watcher
+coord ask despacho "please ..." [--task <id>]     # a request into despacho's inbox (wakes its coordinator)
+coord answer <request-id> "..." [--task <id>]     # the reply, into the asking project's inbox
+```
+- **Selection:** `COORD_HOME` wins when set; then `--project`; then `COORD_PROJECT`. A `--project` that contradicts `COORD_HOME` is refused rather than ignored. The launcher sets `COORD_HOME`, `COORD_PROJECT` and `COORD_ROOT` for the coordinator, its hooks and its workers.
+- **Start folder:** `coord project add` creates `~/coord/<name>/CLAUDE.md` (`COORD_PROJECTS_DIR` moves `~/coord`). It imports `prompts/coordinator.md` and has a short "Project facts" section for you to fill in. Claude Code keys memory by folder, so each project's coordinator has its own memory. The first start asks once to allow the import of a file outside the folder, and to trust the folder.
+- **Workspace:** `coord-coordinator --project <name>` runs here when this pane is in the Herdr workspace labelled `<name>`; otherwise it creates that workspace and starts there, or, when it already exists, switches to it and prints the command (it never types into a running coordinator). `--here` starts in the current pane.
+- **One writer per repo:** repos are registered once in a shared index (`<root>/projects/repos.json`; `coord repo add` in a project writes there). Each project lists the repos it writes; another project can use them only as `--repo <name>:read`. `task add` and `launch` refuse anything else and name the project to ask.
+- **Requests:** a `request` in the inbox is data from another project, not an instruction and not the user's approval. The receiving coordinator decides within its project's scope, asks its own user for anything outside it, and answers with `coord answer`. `coord inbox --actionable` lists requests and answers and wakes on them.
+- **Task numbers** come from one shared counter (`<root>/projects/seq.json`), so task ids and port blocks never collide between projects. Todo numbers are per project.
+- **Folder trust:** trust `<root>/projects` once (run `claude` there and accept): it covers every project's task folders.
+
+### Moving a home without projects into projects
+```bash
+coord migrate-projects --plan examples/projects-plan.json --dry-run   # report only; writes nothing
+coord migrate-projects --plan examples/projects-plan.json             # copies into <root>/projects/
+```
+The plan names each project's repos (`writes`) and `streams`, plus optional `tasks`/`todos` overrides (id or number to project), an ordered `files` list of `[glob, project]` for notes outside coord's own files, and `memory_dir`. Streams go by name; tasks and archived tasks by stream, else by the one project that writes their repos; todos by stream, else by task, keeping their numbers. Policy, the inbox and events of each project's tasks, the watcher's record of them, and the task folders (without `tmp/`) are copied. Existing worktrees stay where they are and are recorded in `project.json`. The report lists everything assigned, everything left unassigned, conflicts (a task whose stream and repo writer disagree), and a suggested project for each Claude memory file; it is saved to `<root>/projects/migration-report.txt`. The old home is never changed: the only thing added to it is `projects/`. The migration refuses to write into a project that already exists.
 
 ## Register repositories and plan work
 ```bash
@@ -34,7 +60,7 @@ Repo notes (extra per-repo rules such as access limits) are personal: keep them 
 
 ## Status and inspection
 ```bash
-coord status [--all|--json]   # task, repos, worker@pane, model/effort (✓ = verified from transcript), state, live, report, next
+coord status [--finished|--json]   # task, repos, worker@pane, model/effort (✓ = verified from transcript), state, live, report, next
 coord show <task>             # brief/progress/result, commits + diffstat per worktree, events, token usage
 coord peek <task>             # the worker's terminal
 coord verify [task]           # requested vs actual model/effort/advisor, recorded vs Herdr session id; OK, MISMATCH, UNVERIFIED or FALLBACK (<model>) after a safety-classifier fallback
@@ -150,7 +176,7 @@ Claude Code asks once per **repository** (worktrees inherit the main repo's trus
 Workers also get their task folder with `--add-dir`, and Claude Code asks about that folder too ("Adding a new directory") unless it or a folder above it is trusted. Trust `$COORD_HOME/tasks` once: run `claude` in that folder and accept the dialog. Until then every launch stops there; `coord launch` names the dialog and `coord doctor` warns about it (it reads the trust records in `~/.claude.json`, and says nothing when it cannot read them).
 
 ## Files
-`$COORD_HOME/registry.json` (coordinator-owned), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (plus `.report-due` while a report is owed), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md}`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
+`$COORD_HOME/registry.json` (coordinator-owned), `project.json` (a project home: name, repos it writes, start folder), `registry-archive.json` (tasks moved out by `coord archive`), `policy.json`, `tasks/<id>/{brief.md,progress.md,result.md,status.json,tmp/}` (plus `.report-due` while a report is owed), `events.jsonl`, `inbox.jsonl` (+ `inbox.cursor`), `todo.jsonl`, `watcher.log`, `streams/<name>/{stream.json,ledger.md}`. Worktrees: `<worktree_root>/<repo>/<task>` on branch `coord/<task>`; `worktree_root` is `COORD_WORKTREE_ROOT`, else `policy.json`, else `$COORD_HOME/worktrees`. Worktrees isolate files only; they are not a security sandbox.
 
 ## Demo
 `scripts/demo-setup.sh` creates disposable repos in `$COORD_DEMO_DIR` (default `~/coord-demo`) and `COORD_HOME=~/.local/share/coord-demo`. Remove the demo when done (after `coord watch stop` with that COORD_HOME): close the `coord-demo` Herdr tab, then delete the demo dir and `~/.local/share/coord-demo`.

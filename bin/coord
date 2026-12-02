@@ -324,6 +324,11 @@ def task_dir(task_id: str) -> Path:
     return HOME / "tasks" / task_id
 
 
+def trust_root() -> Path:
+    """The folder whose Claude Code trust covers every task folder: all projects' homes, or this home's tasks/."""
+    return projects_dir() if current_project() else HOME / "tasks"
+
+
 def report_due(task_id: str) -> Path:
     """Marker: the coordinator gave this worker an instruction and no blocked or final report has answered it."""
     return task_dir(task_id) / ".report-due"
@@ -1227,7 +1232,7 @@ def start_failure_hint(tid: str, pane: str) -> str:
         folder = Path(found.group(1)) if found else task_dir(tid)
         if folder == HOME / "tasks" or HOME / "tasks" in folder.parents:
             lasting = (
-                f"To end this for every task, the user runs `claude` once in {HOME / 'tasks'} and accepts the trust "
+                f"To end this for every task, the user runs `claude` once in {trust_root()} and accepts the trust "
                 "dialog there (it covers every task folder below it; `coord doctor` checks it)."
             )
         else:
@@ -3517,12 +3522,23 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         for ins in r.get("instructions", []):
             if not Path(ins).exists():
                 checks.append(("warn", f"repo {r['name']}", f"instruction file missing: {ins}"))
+    if current_project():
+        rec = load_project(current_project())
+        start = project_start_dir(rec)
+        checks.append(
+            (
+                "ok" if (start / "CLAUDE.md").exists() else "warn",
+                "project",
+                f"{rec['name']} writes {','.join(rec.get('writes', [])) or 'nothing'}; start folder {start}"
+                + ("" if (start / "CLAUDE.md").exists() else " has no CLAUDE.md (`coord project add` writes one)"),
+            )
+        )
     if folder_trusted(HOME / "tasks") is False:  # unknown (None) is not reported: the record format is Claude Code's
         checks.append(
             (
                 "warn",
                 "task folder trust",
-                f"{HOME / 'tasks'} is not trusted in Claude Code, so every launch stops at the "
+                f"{trust_root()} is not trusted in Claude Code, so every launch stops at the "
                 '"Adding a new directory" dialog; run `claude` once in that folder and accept the trust dialog',
             )
         )
