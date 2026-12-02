@@ -236,9 +236,12 @@ def short_model(model: str | None) -> str:
 
 
 def block_text(text: Any) -> str:
-    """Text written by another session, safe to print inside one entry: control characters become `?`, and every
-    line after the first is indented and marked with `|`, so no line can pass for an entry or a line of its own."""
-    clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "?", str(text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    """Text written by another session, safe to print inside one entry: control characters (C0, DEL, C1 including
+    NEL U+0085, and the Unicode line/paragraph separators U+2028/U+2029) become `?`, and every line after the first is
+    indented and marked with `|`, so no line can pass for an entry or a line of its own."""
+    clean = re.sub(
+        r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", "?", str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    )
     first, *rest = clean.split("\n")
     return first + "".join(f"\n    | {line}" for line in rest)
 

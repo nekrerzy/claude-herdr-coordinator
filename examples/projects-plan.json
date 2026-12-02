@@ -38,7 +38,7 @@
       "keywords": ["coord", "herdr", "coordinator"]
     }
   },
-  "tasks": {},
+  "tasks": {"status-repos-b": "map"},
   "todos": {},
   "files": [
     ["notes/despacho-*", "despacho"],
@@ -69,7 +69,9 @@
     ["notes/promote-*", "map"],
     ["notes/public-*", "map"],
     ["notes/tf-*", "map"],
-    ["notes/waf-*", "map"]
+    ["notes/waf-*", "map"],
+    ["notes/diagrams", "map"],
+    ["notes/worktree-backup-2026-12-01", "map"]
   ],
   "memory": {},
   "memory_dir": "~/.claude/projects/-home-backslash-Projects-local-AI-PRO/memory"
