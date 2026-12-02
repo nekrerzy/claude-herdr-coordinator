@@ -430,6 +430,7 @@ def test_review_runs_in_a_herdr_tab_and_waits(rev, capsys, monkeypatch):
     log = [json.loads(line) for line in Path(os.environ["FAKE_HERDR_STATE"] + ".calls").read_text().splitlines()]
     create = next(c for c in log if c[:2] == ["tab", "create"])
     assert create[create.index("--label") + 1] == "review-rv" and f"COORD_HOME={rev.HOME}" in create
+    assert f"COORD_REVIEW_ROOT={rev.tmp / 'review-root'}" in create and f"PATH={os.environ['PATH']}" in create
     assert any(c[:2] == ["tab", "close"] for c in log)  # closed after a finished run
 
 

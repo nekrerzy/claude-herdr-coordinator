@@ -100,7 +100,9 @@ No text gates: every filter here (wake kinds, required headline, todo creation) 
 A model from another lab judges Claude's work: Gemini 4 Neon through the `agy` CLI, with a Claude reviewer when agy cannot give a verdict.
 ```bash
 coord review <task>              # Herdr tab review-<task>; waits, then prints the verdict and the coord set line
-coord review <task> --inline     # in this terminal (also used when not inside Herdr)
+coord review <task> --inline     # in this terminal (also used when not inside Herdr); use it when PATH matters:
+                                 # the tab gets PATH, COORD_REVIEW_ROOT and COORD_AGY_DIR, but its shell profile may
+                                 # change PATH again
      [--run <id>] [--keep-scratch] [--keep-tab]
 ```
 What it does:

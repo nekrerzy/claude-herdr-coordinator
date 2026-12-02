@@ -2473,6 +2473,9 @@ def cmd_review(args: argparse.Namespace) -> None:
         print_review(rec)
         return
     env = {"COORD_HOME": str(HOME)}
+    for var in ("PATH", "COORD_REVIEW_ROOT", "COORD_AGY_DIR"):  # the tab's shell may still change PATH: see docs
+        if os.environ.get(var):
+            env[var] = os.environ[var]
     if current_project():
         env["COORD_PROJECT"] = current_project()
     tab, pane = new_worker_tab(f"review-{tid}", str(task_dir(tid)), env)
