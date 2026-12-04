@@ -1282,7 +1282,7 @@ def start_worker(
     registry_file = HOME / "registry.json"
     claude_args += [
         "--disallowedTools",
-        ",".join(WORKER_DENY + [f"Edit(/{registry_file})", f"Write(/{registry_file})"]),
+        ",".join(WORKER_DENY + [f"Edit(/{registry_file})"]),
     ]
     env = {
         "COORD_HOME": str(HOME),
