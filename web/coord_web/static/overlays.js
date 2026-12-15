@@ -99,11 +99,18 @@ export function screenPre(state, last = 14) {
   return pre;
 }
 
-export function optionButtons(state) {
-  return state.options.map((o, i) => h("button", {
-    type: "button", class: i === 0 ? "btn primary" : "btn", title: `Answer with option ${o.n}`,
-    disabled: state.sent === o.n, onclick: (e) => state.answer(o, e.currentTarget),
-  }, `${o.n}. ${o.label.length > 60 ? o.label.slice(0, 57) + "…" : o.label}`));
+// One button per option the server recognised, in its order. `compact` (the worker detail) shows the label up to its
+// first clause; the full label is in the accessible name, the tooltip and the screen above the buttons.
+export function optionButtons(state, compact = false) {
+  return state.options.map((o, i) => {
+    const full = `${o.n}. ${o.label}`;
+    const short = compact ? `${o.n}. ${o.label.split(/,| \(/)[0]}` : `${o.n}. ${o.label.length > 60 ? o.label.slice(0, 57) + "…" : o.label}`;
+    return h("button", {
+      type: "button", class: `${i === 0 ? "btn primary" : "btn"}${compact ? " option" : ""}`, title: `Answer: ${full}`,
+      "aria-label": short === full ? null : `Answer ${full}`,
+      disabled: state.sent === o.n, onclick: (e) => state.answer(o, e.currentTarget),
+    }, short);
+  });
 }
 
 export function keyButtons(state, pane) {
@@ -129,7 +136,8 @@ export function openApproval(project, d) {
       screenPre(state, 200),
       state.lines && !state.options.length && !state.error ? h("p", { class: "meta" }, "No numbered choices recognised: use the keys or the terminal.") : null,
       keyButtons(state, d.pane));
-    dlg.setFoot(state.sent ? h("span", { class: "feedback", role: "status" }, `Option ${state.sent} sent`) : null, ...optionButtons(state).reverse());
+    dlg.setFoot(...optionButtons(state), state.sent ? h("span", { class: "feedback", role: "status" }, `Option ${state.sent} sent`) : null);
+    dlg.foot.classList.add("options");
   };
   state.listeners.add(draw);
   draw();

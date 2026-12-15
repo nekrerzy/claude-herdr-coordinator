@@ -80,11 +80,12 @@ export function pageProject(main, name, view) {
   const rowCache = new Map(); // key -> {el, sig}
 
   // ---- title
-  const context = h("p", { class: "context" }, "Project");
+  const context = h("span", {}, "Project");
+  const crumbs = h("p", { class: "context" }, "Projects", h("span", { "aria-hidden": "true" }, " / "), context);
   const writes = h("span", { class: "row" });
   const switchBtn = h("button", { type: "button", class: "btn switch" }, h("span", {}, "Switch project"), icon("down"));
   menu(switchBtn, () => [switchRows(name), h("div", { class: "branch" }, h("a", { class: "btn plain", href: "#/new" }, icon("plus"), "New project"))], { wide: true, label: "Switch project" });
-  const title = h("header", { class: "page-title" }, h("div", {}, context, h("h1", {}, name)), h("div", { class: "row" }, writes, switchBtn));
+  const title = h("header", { class: "page-title" }, h("div", {}, crumbs, h("h1", {}, name)), h("div", { class: "row" }, writes, switchBtn));
   const compact = h("nav", { class: "panel compact-links", "aria-label": "Project" },
     h("a", { href: `#/p/${enc(name)}` }, "Overview"), h("a", { href: `#/p/${enc(name)}/chat` }, "Coordinator"), h("a", { href: `#/p/${enc(name)}/ledger` }, "Ledger"));
 
@@ -191,7 +192,7 @@ export function pageProject(main, name, view) {
     listCount.textContent = filter === "all" ? ` · ${v.workers.length}` : "";
     listFoot.hidden = filter === "all";
     const total = filter === "needs" ? v.needs.count : rows.length;
-    listFoot.replaceChildren(h("span", {}, filter === "needs" ? `${total} item${total === 1 ? "" : "s"} need you` : `Showing ${rows.length} of ${v.workers.length} workers`),
+    listFoot.replaceChildren(h("span", {}, filter === "needs" ? `${total} item${total === 1 ? " needs" : "s need"} you` : `Showing ${rows.length} of ${v.workers.length} workers`),
       h("button", { type: "button", class: "btn text", onclick: showAll }, "Show all"));
   }
 
@@ -269,7 +270,7 @@ export function pageProject(main, name, view) {
       if (r.dialog) {
         wl = approvalWell(r.dialog.pane);
         const st = dialogState(r.dialog.pane);
-        foot.push(...optionButtons(st), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
+        foot.push(...optionButtons(st, true), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
       } else if (w.state === "running" && cls === "live") {
         wl = well("live", "Latest report", h("p", {}, w.headline || "No report yet."));
         if (w.pane) foot.push(term(w.pane, "Open terminal", "btn primary"));
@@ -297,7 +298,7 @@ export function pageProject(main, name, view) {
       const c = v.coordinator;
       body = [h("div", {}, h("h3", {}, "The coordinator is at a dialog"), h("p", {}, "Chat is off until it is answered.")), approvalWell(r.dialog.pane),
         facts(c.model, c.effort, null, c.context_pct !== null && c.context_pct !== undefined ? `${c.context_pct}%` : null)];
-      foot.push(...optionButtons(st), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
+      foot.push(...optionButtons(st, true), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
       menuRows.push(() => h("button", { type: "button", class: "item", onclick: () => openTerminal(r.dialog.pane) }, "Open terminal"));
     } else if (r.type === "todo") {
       const t = r.todo;
@@ -321,7 +322,7 @@ export function pageProject(main, name, view) {
         r.dialog ? approvalWell(r.dialog.pane) : well(r.label[2], r.label[1], h("p", {}, t.headline || "No report."), h("p", { class: "meta" }, "Tell the coordinator what to do in the chat."))];
       if (r.dialog) {
         const st = dialogState(r.dialog.pane);
-        foot.push(...optionButtons(st), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
+        foot.push(...optionButtons(st, true), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
       } else {
         if (t.pane) foot.push(term(t.pane, "Open terminal", "btn"));
         foot.push(tell());
@@ -376,7 +377,11 @@ export function pageProject(main, name, view) {
     if (!ev.length) { eventsList.replaceChildren(h("li", { class: "meta" }, "No recent events.")); return; }
     eventsList.replaceChildren(...ev.map((e) => {
       const t = fmtTime(e.ts);
-      return h("li", {}, h("div", { class: "row apart" }, h("span", { class: "mono" }, e.task || e.kind), t ? h("time", { datetime: e.ts }, t) : null), h("p", {}, e.text));
+      // watcher texts start with their kind ("ready_for_review: ..."): the kind is shown as a label instead
+      const text = String(e.text || "").replace(new RegExp(`^${e.kind}:\\s*`), "");
+      const kind = e.kind.replace(/_/g, " ");
+      return h("li", {}, h("div", { class: "row apart" }, h("span", { class: "mono" }, e.task || e.kind), t ? h("time", { datetime: e.ts }, t) : null),
+        h("p", {}, e.task && !text.toLowerCase().startsWith(kind) ? h("span", { class: "meta" }, `${kind} · `) : null, text || kind));
     }));
   }
 

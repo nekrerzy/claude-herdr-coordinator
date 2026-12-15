@@ -43,8 +43,8 @@
 .ready .project-name::before {background:var(--ok)}
 .running .project-name::before {background:var(--accent)}
 .column-key span:not(:first-child),.project-count {text-align:center}
-.project-count {font-size:.9375rem; font-variant-numeric:tabular-nums; font-weight:500}
-.project-count.empty {color:var(--dim); font-size:.875rem}
+.project-count {white-space:nowrap; font-size:.9375rem; font-variant-numeric:tabular-nums; font-weight:500}
+.project-count.zero {color:var(--dim); font-size:.875rem}
 .project-count.wait {font-weight:700}
 .project-list .item .meta {grid-column:2/-1; text-align:right; margin-right:6px}
 .utility {display:grid; grid-template-columns:1fr 1.2fr; gap:6px}

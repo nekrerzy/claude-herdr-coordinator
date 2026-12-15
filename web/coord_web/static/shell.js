@@ -107,7 +107,8 @@ function healthNodes(inMenu) {
 }
 
 function countCell(n, label, cls) {
-  return h("span", { class: `project-count${n ? (cls ? " " + cls : "") : " empty"}` }, h("span", { class: "sr" }, `${label} `), n ? String(n) : "–");
+  return h("span", { class: `project-count${n ? (cls ? " " + cls : "") : " zero"}` }, h("span", { class: "sr" }, `${label} `),
+    n ? String(n) : [h("span", { "aria-hidden": "true" }, "–"), h("span", { class: "sr" }, "none")]);
 }
 
 function projectRow(p, selected) {
@@ -187,10 +188,10 @@ export function setSession(c) {
   s.replaceChildren(
     h("header", {}, h("h2", {}, "Coordinator"), h("span", { class: `status ${cls}` }, label)),
     h("p", {}, model),
-    pct !== null && pct !== undefined ? [
+    ...(pct !== null && pct !== undefined ? [
       h("div", { class: "row apart meta" }, h("span", {}, "Context used"), h("span", { class: "num" }, `${pct}%`)),
       h("div", { class: "context-bar", "aria-hidden": "true" }, h("span", { style: `width:${Math.max(0, Math.min(100, pct))}%` })),
-    ] : null);
+    ] : []));
 }
 
 function shortModelLine(c) {

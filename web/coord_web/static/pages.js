@@ -82,7 +82,7 @@ export function pageNew(main) {
       ...errs.map((e) => h("div", { class: "checkline bad" }, e)));
     pathIn.setAttribute("aria-invalid", String(errs.length > 0 && !!f.path));
     planList.replaceChildren(...(p.steps.length ? planItems(p) : [h("li", {}, h("span", {}, "Fill in the folder and the name."))]));
-    note.replaceChildren("Project facts go in ", h("code", {}, `${p.start_dir}/CLAUDE.md`), ".");
+    note.replaceChildren("Project facts go in ", h("code", {}, `${shortPath(p.start_dir, 200)}/CLAUDE.md`), ".");
     createStart.disabled = createOnly.disabled = !p.ok;
   }
   // Confirm before run: the exact commands for the chosen mode, then step results in the same dialog.
@@ -140,12 +140,20 @@ export function pageNew(main) {
 }
 
 // ---------------------------------------------------------------- repos
+// A path for display: the home folder as ~, and long paths cut at the front (the end names the repo).
+export function shortPath(path, max = 56) {
+  const p = String(path || "").replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~");
+  return p.length > max ? "…" + p.slice(-(max - 1)) : p;
+}
+
 const REPO_FILTERS = [["all", "All repositories"], ["mono", "Monorepos"], ["shared", "With shared paths"], ["unowned", "Without a writer"]];
 
 export function pageRepos(main, selectedName) {
   setNav(null, null, "repos");
   main.className = "page registry";
-  const from = current.get();
+  // Requests run as the project being viewed; a stored name that no longer exists falls back to the first project
+  // (what the server does too), so the previews show the command that will really run.
+  let from = current.get();
   let data = null, selected = selectedName || "", preset = "all", loadError = null;
   const filter = h("input", { class: "input", id: "repo-filter", type: "search", placeholder: "Filter by repo, path or project", autocomplete: "off" });
   const presetLabel = h("span", { class: "filter-label" }, "Filters");
@@ -191,7 +199,7 @@ export function pageRepos(main, selectedName) {
     else if (!rows.length) tbody.append(h("tr", {}, h("td", { colspan: "4", class: "meta" }, "No repos match the filter.")));
     for (const r of rows) {
       tbody.append(h("tr", { class: r.name === selected ? "sel" : "" },
-        h("th", { scope: "row" }, h("a", { href: `#/repos/${enc(r.name)}`, "aria-current": r.name === selected ? "true" : null }, r.name, h("span", { class: "mono dim" }, r.path))),
+        h("th", { scope: "row" }, h("a", { href: `#/repos/${enc(r.name)}`, "aria-current": r.name === selected ? "true" : null, title: r.path }, r.name, h("span", { class: "mono dim" }, shortPath(r.path)))),
         h("td", {}, r.kind), h("td", {}, r.writer || h("span", { class: "dim" }, "No project")), h("td", {}, String(r.shared_paths.length))));
     }
     drawDetail();
@@ -201,7 +209,7 @@ export function pageRepos(main, selectedName) {
     if (!r) { details.replaceChildren(h("section", { class: "panel" }, h("p", { class: "empty" }, data && data.repos.length ? "Select a repo." : "Nothing to show."))); return; }
     const info = h("section", { class: "panel info" },
       h("div", { class: "heading apart" }, h("h2", {}, r.name), h("span", { class: "meta" }, r.kind)),
-      h("p", { class: "mono dim" }, r.path),
+      h("p", { class: "mono dim path" }, String(r.path || "").replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~")),
       h("section", {}, h("h3", {}, "Access by project"),
         r.writer ? h("div", { class: "row apart" }, h("b", {}, r.writer), h("span", { class: "live" }, "Writes")) : h("p", { class: "dim" }, "No project writes it yet."),
         h("div", { class: "row apart" }, "Other projects", h("span", { class: "dim" }, "Read"))),
@@ -283,6 +291,7 @@ export function pageRepos(main, selectedName) {
   filter.addEventListener("input", draw);
   async function load() {
     try { data = await api("/api/repos"); loadError = null; } catch (e) { loadError = e.message; }
+    if (data && !data.projects.includes(from)) from = data.projects[0] || null;
     if (data && !selected && data.repos.length) selected = data.repos[0].name;
     draw();
   }

@@ -27,7 +27,8 @@ details[open]>summary .right {transform:rotate(90deg)}
 .skip:focus {z-index:20; left:8px; top:8px; clip-path:none; width:auto; height:auto; padding:10px 14px; background:var(--paper)}
 .ico {display:inline-block; flex:none; vertical-align:middle; height:17px; width:17px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round}
 .ico.more {stroke-width:3}
-.mono,pre,code,kbd {font-family:var(--mono)}
+/* no ligatures in code: ">=" must not render as "≥" in a diff or a command */
+.mono,pre,code,kbd,.cmd,.prompt,textarea.mono,input.mono {font-family:var(--mono); font-variant-ligatures:none; font-feature-settings:"calt" 0, "liga" 0}
 pre,code {font-size:.9375rem; line-height:1.5}
 pre {max-width:100%; overflow:auto; white-space:pre; tab-size:2}
 :is(p,li,td,th,dd,.need-text) code {padding:1px 4px; background:var(--well); border-radius:4px; color:var(--ink)}

@@ -158,8 +158,8 @@ export function openDialog({ kind = "modal", title, sub, label, role = "dialog",
   const api_ = {
     el: dlg, body: bodyEl, head: headEl, foot: footEl, titleEl,
     close() { if (!closed) dlg.close(); },
-    setBody(...kids) { bodyEl.replaceChildren(...kids.flat()); },
-    setFoot(...kids) { if (footEl) footEl.replaceChildren(...kids.flat()); },
+    setBody(...kids) { bodyEl.replaceChildren(...kids.flat(2).filter((k) => k !== null && k !== undefined && k !== false)); },
+    setFoot(...kids) { if (footEl) footEl.replaceChildren(...kids.flat(2).filter((k) => k !== null && k !== undefined && k !== false)); },
   };
   close.addEventListener("click", () => api_.close());
   dlg.addEventListener("close", () => {

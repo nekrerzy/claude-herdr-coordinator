@@ -44,10 +44,12 @@
 
 /* Worker detail: same height as the list; heading + menu, title and summary, an inset well, facts, actions */
 .worker-detail {display:flex; flex-direction:column; min-height:434px}
+@media (min-width:940px) {#needs :is(.worker-detail,.task-list) {height:434px; min-height:0}}
 .worker-detail>.heading {gap:8px; flex-wrap:nowrap}
 .worker-detail>.heading h2 {font-size:1rem; font-family:var(--mono); font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0}
 .worker-detail>.heading .status {margin-left:auto; flex:none}
-.worker-detail .body {display:flex; flex-direction:column; gap:16px; flex:1; padding:18px var(--pad) 16px; min-width:0}
+.worker-detail .body {display:flex; flex-direction:column; gap:16px; flex:1; padding:18px var(--pad) 16px; min-width:0; min-height:0; overflow:auto}
+.worker-detail .body>* {flex:none}
 .worker-detail h3 {font-size:1.25rem; letter-spacing:-.024em; margin-bottom:4px}
 .result {background:var(--well); border:1px solid var(--line); border-radius:5px; padding:13px 14px; display:grid; gap:6px; min-width:0}
 .result h4 {font-weight:600; font-size:.875rem}
@@ -55,8 +57,10 @@
 .result pre.screen {white-space:pre; overflow:auto; max-height:15.5em; font-size:.875rem; background:var(--paper); border:1px solid var(--sand); border-radius:4px; padding:8px 10px}
 .result.approval {border-color:var(--sand); background:var(--warm); box-shadow:inset 3px 0 var(--pending)}
 .result .cmd {background:var(--paper)}
+.worker-detail .result pre.screen {white-space:pre-wrap; overflow-wrap:anywhere; max-height:12.5em}
 .worker-detail .facts {margin-top:auto; display:grid; gap:5px}
 .worker-detail footer {display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:14px var(--pad); border-top:1px solid var(--line)}
+.worker-detail footer .btn.option {max-width:11rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:inline-block; line-height:38px}
 .worker-detail footer .btn.text {margin-left:auto; margin-right:-8px}
 .worker-detail .btn:not(.icon) {padding-inline:11px}
 .worker-detail .empty {margin:auto; text-align:center}
@@ -173,6 +177,8 @@ dialog.modal.wide {width:704px}
 .overlay-head h2 {font-size:1.125rem}
 .overlay-head .icon {margin-right:-8px}
 .overlay-foot {justify-content:flex-end; flex-wrap:wrap; border-top:1px solid var(--line); border-bottom:0; padding:14px 20px; gap:8px}
+.overlay-foot.options {justify-content:flex-start}
+.overlay-foot.options .btn {text-align:left}
 .overlay-body {padding:20px; display:flex; flex-direction:column; gap:16px; min-width:0; overflow:auto; overscroll-behavior:contain; flex:1 1 auto}
 .overlay-body pre:not(.diff,.cmd) {white-space:pre-wrap; overflow-wrap:anywhere; background:var(--well); color:var(--ink); border:1px solid var(--line); border-radius:4px; padding:10px 12px}
 .overlay-body pre.screen {white-space:pre; overflow:auto; max-height:50dvh}
@@ -306,7 +312,8 @@ div.search {position:relative; flex:auto}
 .registry-main tbody tr.sel {background:var(--tint); box-shadow:inset 3px 0 var(--accent)}
 .registry-main tbody th {padding:0}
 .registry-main tbody a {display:flex; flex-direction:column; align-items:start; justify-content:center; min-height:72px; padding:8px 10px 8px var(--pad); text-decoration:none; font-weight:600; color:var(--ink)}
-.registry-main tbody a span {font-weight:400; font-size:.8125rem}
+.registry-main tbody a span {font-weight:400; font-size:.8125rem; overflow-wrap:anywhere}
+.registry-main :is(td,thead th:not(:first-child)) {white-space:nowrap}
 .registry-main tbody a:hover {color:var(--deep); text-decoration:underline}
 .registry-main tbody a:focus-visible {outline-offset:-2px}
 .registry :is(td,th):last-child {text-align:right; padding-right:var(--pad)}
