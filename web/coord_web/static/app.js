@@ -20,9 +20,10 @@ function keyOf(parts) {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map((p) => { try { return decodeURIComponent(p); } catch (_) { return p; } });
   const key = keyOf(parts);
-  if (page && page.key === key) { closeAllDialogs(); page.update(parts); return; } // same page: a view change keeps its state
+  // navigating: open dialogs close without sending focus back to their openers (the new view places it)
+  if (page && page.key === key) { closeAllDialogs(null); page.update(parts); return; } // same page: a view change keeps its state
   leaveRoute();
-  closeAllDialogs();
+  closeAllDialogs(null);
   page = null;
   main.className = "page";
   window.scrollTo({ top: 0 });

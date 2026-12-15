@@ -252,10 +252,16 @@ def test_ledger_streams_switch_in_place_and_never_show_another_streams_text(brow
     assert "retry cursor" in kept["next"]
 
 
-def test_go_to_chat_and_tell_the_coordinator_close_every_overlay(browser):
-    res = browser["results"]
-    assert res["go-to-chat"] == {"dialogs": 0, "focus": "TEXTAREA"}
-    assert res["tell-from-inbox"] == {"dialogs": 0, "view": "chat", "focus": "TEXTAREA"}
+def test_focus_lands_where_each_overlay_flow_leads(browser):
+    """Go to chat, Tell the coordinator (from another view and on the chat itself) and Discard draft: every dialog
+    closes and focus ends in the composer; Keep editing returns to the Discard button."""
+    f = browser["results"]["focus-flows"]
+    composer = lambda project, draft="": {"dialogs": 0, "view": "chat", "focus": f"msg-{project}", "draft": draft}  # noqa: E731
+    assert f["go-to-chat"] == composer("payments-api")
+    assert f["tell-from-overview"] == composer("reporting")
+    assert f["tell-on-chat"] == composer("reporting")
+    assert f["keep-draft"] == {"dialogs": 0, "view": "chat", "focus": "discard-button", "draft": "half a thought"}
+    assert f["discard-draft"] == composer("payments-api")
 
 
 def test_needs_you_shows_this_projects_items(browser):
@@ -271,6 +277,16 @@ def test_chat_turns_and_bang_commands(browser):
     t = res["turns"]
     assert t["speakers"] == ["you:You", "coordinator:Coordinator", "ran:You ran", "you:You", "coordinator:Coordinator"]
     assert t["headsWithTime"] and t["toolsInCoordinator"] and not t["caveat"]
+    # at 1600 px: your turns (You, You ran) on the right, at most 70% wide, header right-aligned, text left-aligned;
+    # the coordinator's on the left at the transcript's full width
+    for turn in res["sides-1600"]:
+        if turn["speaker"] in ("you", "ran"):
+            assert turn["right"] == 0 and turn["left"] > 0 and turn["share"] <= 70, repr(turn)
+            assert turn["headRight"] and turn["textAlign"] in ("left", "start"), repr(turn)
+        else:
+            assert turn["left"] == 0 and turn["right"] == 0 and turn["share"] == 100, turn
+    # below 720 px every turn takes the full width
+    assert all(turn["left"] == 0 and turn["right"] == 0 for turn in res["sides-700"]), res["sides-700"]
     sh = res["shell"]
     assert sh["cmd"] == "$ git -C exports log --oneline -3" and sh["closed"]
     assert sh["shown"] == 40 and sh["label"] == "Show all 60 lines" and sh["all"] == 60

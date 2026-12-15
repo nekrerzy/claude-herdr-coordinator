@@ -181,7 +181,13 @@ export function openTask(project, t, kind) {
     foot: [t.pane ? h("button", { type: "button", class: "btn", onclick: () => openTerminal(t.pane) }, "Open terminal") : null,
       h("a", { class: "btn primary", href: `#/p/${enc(project)}/chat`, autofocus: true }, "Tell the coordinator")],
   });
-  dlg.el.querySelector("a.btn").addEventListener("click", () => closeAllDialogs()); // the inbox under it too
+  // the whole stack closes (the inbox under it too); already on that chat, the project page focuses the composer
+  dlg.el.querySelector("a.btn").addEventListener("click", (e) => {
+    if (location.hash === e.currentTarget.getAttribute("href")) {
+      e.preventDefault();
+      window.dispatchEvent(new CustomEvent("coord-tell", { detail: { project } }));
+    } else closeAllDialogs(null);
+  });
 }
 
 export function openTodo(project, t, onDone) {
@@ -213,7 +219,8 @@ export async function copyText(text, ok) {
 }
 
 // ---------------------------------------------------------------- discard draft
-export function confirmDiscard(project, onDiscard) {
+// after: where focus goes once the draft is discarded (the composer); "Keep editing" returns to the opener.
+export function confirmDiscard(project, onDiscard, after) {
   const keep = h("button", { type: "button", class: "btn", autofocus: true }, "Keep editing");
   const discard = h("button", { type: "button", class: "btn destructive" }, "Discard draft");
   const dlg = openDialog({
@@ -222,7 +229,7 @@ export function confirmDiscard(project, onDiscard) {
     foot: [keep, discard],
   });
   keep.onclick = () => dlg.close();
-  discard.onclick = () => { onDiscard(); dlg.close(); };
+  discard.onclick = () => { onDiscard(); dlg.close(after); };
 }
 
 // ---------------------------------------------------------------- worker documents and ledgers (drawer)

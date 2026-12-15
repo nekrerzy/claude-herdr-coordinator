@@ -205,7 +205,9 @@ export function region(el, name) {
 
 // ---------------------------------------------------------------- dialogs
 // A modal <dialog>: the page is inert behind it, focus stays inside, Esc closes the top one, and focus returns to
-// the control that opened it. kind: "modal" | "modal wide" | "drawer" | "console".
+// the control that opened it, unless whoever closes it names where focus goes next (close(after), closeAllDialogs(after):
+// an element or a function returning one, or null for nowhere; applied once the close event has run).
+// kind: "modal" | "modal wide" | "drawer" | "console".
 export function openDialog({ kind = "modal", title, sub, label, role = "dialog", head, body, foot, tabs, onClose, closeLabel = "Close" }) {
   const active = document.activeElement;
   const fromMenu = active && active.closest ? active.closest(".menu") : null;
@@ -225,7 +227,7 @@ export function openDialog({ kind = "modal", title, sub, label, role = "dialog",
   let closed = false;
   const api_ = {
     el: dlg, body: bodyEl, head: headEl, foot: footEl, titleEl,
-    close() { if (!closed) dlg.close(); },
+    close(after) { if (after !== undefined) dlg.focusAfter = after; if (!closed) dlg.close(); },
     setBody(...kids) { bodyEl.replaceChildren(...kids.flat(2).filter((k) => k !== null && k !== undefined && k !== false)); },
     setFoot(...kids) { if (footEl) footEl.replaceChildren(...kids.flat(2).filter((k) => k !== null && k !== undefined && k !== false)); },
   };
@@ -234,6 +236,11 @@ export function openDialog({ kind = "modal", title, sub, label, role = "dialog",
     closed = true;
     try { if (onClose) onClose(); } finally {
       dlg.remove();
+      if (dlg.focusAfter !== undefined) { // the closer said where focus goes
+        const to = typeof dlg.focusAfter === "function" ? dlg.focusAfter() : dlg.focusAfter;
+        if (to && typeof to.focus === "function") to.focus();
+        return;
+      }
       let back = opener && opener.isConnected ? opener : null;
       if (!back && openerAt) {
         const r = document.querySelector(`[data-region="${CSS.escape(openerAt[0])}"]`);
@@ -248,8 +255,11 @@ export function openDialog({ kind = "modal", title, sub, label, role = "dialog",
   (auto || close).focus();
   return api_;
 }
-export function closeAllDialogs() {
-  for (const d of [...document.querySelectorAll("dialog[open]")]) d.close();
+// Close every open dialog. `after` (see openDialog) replaces their focus return; with no dialog open it is applied now.
+export function closeAllDialogs(after) {
+  const open = [...document.querySelectorAll("dialog[open]")];
+  if (!open.length && after) { const to = typeof after === "function" ? after() : after; if (to && to.focus) to.focus(); }
+  for (const d of open) { if (after !== undefined) d.focusAfter = after; d.close(); }
 }
 
 // ---------------------------------------------------------------- menus

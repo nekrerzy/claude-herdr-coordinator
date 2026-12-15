@@ -225,26 +225,49 @@ try {
 
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
 
-  // 8c. "Go to chat" in a running worker's drawer on the Coordinator view: the drawer closes, the composer has focus
+  // 8c. where focus lands after overlays close: each flow presses its controls as a user would (focus, then click),
+  // so every dialog has a real opener to hand focus back to
+  const press = (sel, text) => ev(`() => {
+    const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => ${JSON.stringify(text || "")} === "" || x.textContent.trim() === ${JSON.stringify(text || "")});
+    if (!el) return "missing";
+    el.focus(); el.click(); return "ok";
+  }`);
+  const landed = () => ev(`() => { const a = document.activeElement;
+    return { dialogs: document.querySelectorAll("dialog[open]").length, view: document.querySelector("main").dataset.view,
+      focus: a.id || (a.classList.contains("clear") ? "discard-button" : a.tagName), draft: (document.querySelector(".composer textarea") || {}).value ?? null }; }`);
+  const flows = {};
+  // "Go to chat" in a running worker's drawer, on the Coordinator view
   await go("#/p/payments-api/chat");
   await until(`() => document.querySelector('.worker-rows [data-key="w:reconcile"]')`);
-  await ev(`() => { document.querySelector('.worker-rows [data-key="w:reconcile"]').click(); return 1; }`);
+  await press('.worker-rows [data-key="w:reconcile"]');
   await until(`() => document.querySelector("dialog.drawer[open]")`);
-  await ev(`() => { [...document.querySelectorAll("dialog.drawer[open] footer .btn")].find((b) => b.textContent === "Go to chat").click(); return 1; }`);
-  await sleep(300);
-  results["go-to-chat"] = await ev(`() => ({ dialogs: document.querySelectorAll("dialog[open]").length, focus: document.activeElement.tagName })`);
-
-  // 8d. "Tell the coordinator" from a task opened in the workspace inbox: the whole overlay stack closes
-  await go("#/p/reporting");
-  await until(`() => document.querySelector(".queue-rows .queue-row")`);
-  await ev(`() => { document.querySelector(".side .links .global").click(); return 1; }`);
-  await until(`() => document.querySelector('dialog[open] [data-key="reporting|b|monthly-summary"]')`);
-  await ev(`() => { document.querySelector('dialog[open] [data-key="reporting|b|monthly-summary"]').click(); return 1; }`);
-  await until(`() => document.querySelectorAll("dialog[open]").length === 2`);
-  await ev(`() => { [...document.querySelectorAll("dialog[open] a.btn")].find((a) => a.textContent === "Tell the coordinator").click(); return 1; }`);
-  await sleep(600);
-  results["tell-from-inbox"] = await ev(`() => ({ dialogs: document.querySelectorAll("dialog[open]").length, view: document.querySelector("main").dataset.view,
-    focus: document.activeElement.tagName })`);
+  await press("dialog.drawer[open] footer .btn", "Go to chat");
+  await sleep(400);
+  flows["go-to-chat"] = await landed();
+  // "Tell the coordinator" from a task opened in the workspace inbox: from the Overview, and already on that chat
+  for (const [flow, hash] of [["tell-from-overview", "#/p/reporting"], ["tell-on-chat", "#/p/reporting/chat"]]) {
+    await go(hash);
+    await until(`() => document.querySelector(".queue-rows .queue-row")`);
+    await press(".side .links .global");
+    await until(`() => document.querySelector('dialog[open] [data-key="reporting|b|monthly-summary"]')`);
+    await press('dialog[open] [data-key="reporting|b|monthly-summary"]');
+    await until(`() => document.querySelectorAll("dialog[open]").length === 2`);
+    await press("dialog[open] a.btn", "Tell the coordinator");
+    await sleep(600);
+    flows[flow] = await landed();
+  }
+  // Discard a draft: confirmed, focus goes back to the composer; kept, to the Discard button
+  await go("#/p/payments-api/chat");
+  await until(`() => document.querySelector(".composer textarea")`);
+  for (const [flow, answer] of [["keep-draft", "Keep editing"], ["discard-draft", "Discard draft"]]) {
+    await ev(`() => { const t = document.querySelector(".composer textarea"); t.focus(); t.value = "half a thought"; t.dispatchEvent(new Event("input")); return 1; }`);
+    await press(".composer .clear");
+    await until(`() => document.querySelector('dialog[open][role="alertdialog"]')`);
+    await press('dialog[open][role="alertdialog"] .btn', answer);
+    await sleep(400);
+    flows[flow] = await landed();
+  }
+  results["focus-flows"] = flows;
 
   // 9. the chat: speaker turns, a "You ran" turn for a ! command, its output shown as text, no caveat text
   await go("#/p/payments-api/chat");
@@ -255,6 +278,24 @@ try {
     toolsInCoordinator: [...document.querySelectorAll(".tool-row")].every((r) => r.closest(".turn.coordinator")),
     caveat: /caveat|DO NOT respond|bash-input|bash-stdout/i.test(document.querySelector(".thread").textContent),
   })`);
+  // where each speaker sits: your turns on the right (at most 70%), the coordinator's on the left at full width;
+  // below 720 px both are full width
+  const sides = () => ev(`() => {
+    const th = document.querySelector(".thread").getBoundingClientRect();
+    return [...document.querySelectorAll(".thread > .turn")].map((t) => {
+      const r = t.getBoundingClientRect(), b = t.querySelector(".turn-head").lastElementChild.getBoundingClientRect(); // the header ends at the right
+      const p = t.querySelector(".turn-body p, .turn-body .cmd");
+      return { speaker: t.dataset.speaker, left: Math.round(r.left - th.left), right: Math.round(th.right - r.right),
+        share: Math.round(100 * r.width / th.width), headRight: Math.round(r.right - b.right) < 24,
+        textAlign: p ? getComputedStyle(p).textAlign : null };
+    });
+  }`);
+  results["sides-1600"] = await sides();
+  await send("Emulation.setDeviceMetricsOverride", { width: 700, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+  results["sides-700"] = await sides();
+  await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
   results["shell"] = await ev(`() => {
     const sh = document.querySelector(".turn.ran .shell");
     const out = sh.querySelector("details.shell-out:not(.err)");

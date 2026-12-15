@@ -123,11 +123,16 @@ export function pageProject(main, name, view, streamName) {
     if (v) { chat.setMeta(v.coordinator); chat.setStatus(v.coordinator.status); }
     return chat;
   }
-  function tell() { // "Tell the coordinator" / "Go to chat": close every overlay, then the composer in the Coordinator view
-    closeAllDialogs();
-    if (lastView === "chat") ensureChat().focusComposer();
-    else location.hash = `#/p/${enc(name)}/chat`;
+  // "Tell the coordinator" / "Go to chat": close every overlay, then the composer in the Coordinator view. Focus moves
+  // only once the dialogs' close events have run, so no opener takes it back.
+  function tell() {
+    if (lastView === "chat") closeAllDialogs(() => { ensureChat().focusComposer(); return null; });
+    else { closeAllDialogs(null); location.hash = `#/p/${enc(name)}/chat`; }
   }
+  // the same from overlays that are not part of this page (a task opened from the inbox, already on this chat)
+  const onTell = (e) => { if (e.detail && e.detail.project === name) tell(); };
+  window.addEventListener("coord-tell", onTell);
+  onLeave(() => window.removeEventListener("coord-tell", onTell));
 
   // ---- the Ledger view: a stream picker, then the stream's sections as panels
   let stream = null; // the selected stream's name

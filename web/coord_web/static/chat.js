@@ -255,7 +255,7 @@ export function chatPanel(name, hooks = {}) {
   }
   const syncClear = () => { clear.hidden = !ta.value; };
   ta.addEventListener("input", () => { grow(); syncClear(); });
-  clear.onclick = () => confirmDiscard(name, () => { ta.value = ""; grow(); syncClear(); ta.focus(); });
+  clear.onclick = () => confirmDiscard(name, () => { ta.value = ""; grow(); syncClear(); }, ta);
 
   function setStatus(s) {
     if (s === coordStatus) return;

@@ -89,12 +89,18 @@
 .turn-head b {font-size:.9375rem; font-weight:600; color:var(--ink)}
 .turn-body {display:flex; flex-direction:column; gap:12px; min-width:0}
 .turn .md :is(p,li,h1,h2,h3,h4,h5,h6,blockquote) {max-width:68rem}
-.turn.you,.turn.ran {padding:10px 14px 12px; border-radius:0 6px 6px 0}
-.turn.you {background:var(--tint); border-left:3px solid var(--accent)}
+/* Your turns (You, You ran) sit on the right as tinted panels, at most 70% of the transcript, text left-aligned inside;
+   the coordinator's turns are documents on the left at the transcript's full width. Below 720 px both are full width. */
+.turn.you,.turn.ran {align-self:flex-end; max-width:70%; min-width:min(16rem,100%); padding:10px 14px 12px; border-radius:6px 0 0 6px; text-align:left}
+.turn.you .turn-head,.turn.ran .turn-head {justify-content:flex-end}
+.turn.you {background:var(--tint); border-right:3px solid var(--accent)}
 .turn.you .turn-head b {color:var(--accent)}
 .turn.you .md {font-size:1rem}
-.turn.ran {background:var(--well); border-left:3px solid var(--edge)}
-.turn.coordinator {padding-inline:2px}
+.turn.ran {background:var(--well); border-right:3px solid var(--edge)}
+.turn.coordinator {align-self:stretch; padding-inline:2px}
+@media (max-width:719px) {
+  .turn.you,.turn.ran {align-self:stretch; max-width:none; min-width:0}
+}
 .shell {display:grid; gap:6px; min-width:0}
 .shell .cmd {margin:0; font-family:var(--mono); font-variant-ligatures:none; font-size:.9375rem; color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere}
 .shell .prompt {color:var(--dim)}
