@@ -3,7 +3,7 @@
 // the rail, the cross-project queue and the inbox share.
 "use strict";
 
-import { $, api, brandMark, enc, h, icon, menu } from "./ui.js";
+import { $, api, brandMark, enc, h, icon, menu, region } from "./ui.js";
 
 // ---------------------------------------------------------------- overview store
 export const store = { data: null, error: null, at: 0 };
@@ -37,6 +37,7 @@ export const current = {
 
 // ---------------------------------------------------------------- shell
 const els = {};
+const regions = {};
 let hooks = {};
 let nav = { project: null, view: null, page: null };
 let watcher; // undefined: no project in view
@@ -67,7 +68,7 @@ export function buildShell(h_) {
     h("button", { type: "button", class: "btn plain", onclick: () => hooks.openTerminals() }, icon("terminal"), "Terminals"),
     h("div", { class: "branch" }, switchRows(nav.project), h("a", { class: "btn plain", href: "#/new" }, icon("plus"), "New project")),
     healthNodes(true),
-  ], { wide: true, label: "Workspace", align: "start", persist: true });
+  ], { wide: true, label: "Workspace", align: "start" });
 
   els.railNeeds = h("strong", { class: "end num" }, "–");
   els.linkOverview = h("a", { class: "btn plain" }, icon("grid"), "Overview");
@@ -91,6 +92,10 @@ export function buildShell(h_) {
     h("div", { class: "utility" }, els.reposLink, els.termBtn),
     els.session);
   document.body.prepend(h("a", { class: "skip", href: "#main", onclick: (e) => { e.preventDefault(); $("main").focus(); } }, "Skip to main content"), mast, side);
+  regions.health = region(els.health, "health");
+  regions.projects = region(els.projList, "rail-projects");
+  regions.projState = region(els.projState, "rail-state");
+  regions.session = region(els.session, "session");
   onOverview(draw);
   poll();
 }
@@ -116,7 +121,7 @@ function projectRow(p, selected) {
   const idle = p.coordinator === "not running";
   const quiet = !p.needs && !p.running && !p.ready;
   const cls = p.needs ? "waiting" : p.running ? "running" : p.ready ? "ready" : idle ? "idle" : "";
-  const a = h("a", { class: `item ${cls}`, href: `#/p/${enc(p.name)}`, "aria-current": p.name === selected ? "page" : null },
+  const a = h("a", { class: `item ${cls}`, "data-key": p.name, href: `#/p/${enc(p.name)}`, "aria-current": p.name === selected ? "page" : null },
     h("span", { class: "project-name" }, p.name));
   if (idle && quiet) a.append(h("span", { class: "meta" }, "Idle"));
   else a.append(countCell(p.needs, "Needs you", "wait"), countCell(p.running, "Running"), countCell(p.ready, "Ready for review", "pass"));
@@ -142,17 +147,18 @@ function draw() {
   const total = totalNeeds(o);
   els.railNeeds.textContent = o ? String(total) : "–";
   els.mastNeeds.querySelector("strong").textContent = o ? String(total) : "–";
-  els.health.replaceChildren(...healthNodes(false));
+  drawHealth();
   if (o) {
     els.projTotal.textContent = String(o.projects.length);
-    els.projList.replaceChildren(...o.projects.map((p) => projectRow(p, nav.project)));
+    regions.projects.render(JSON.stringify([o.projects, nav.project]), () => o.projects.map((p) => projectRow(p, nav.project)));
   }
-  els.projState.replaceChildren();
-  if (store.error) {
-    els.projState.append(o ? "Counts may be out of date: " : "Projects unavailable: ", store.error, " ",
-      h("button", { type: "button", class: "btn text", onclick: refreshOverview }, "Retry"));
-  } else if (o && !o.projects.length) els.projState.append("No projects yet.");
-  else if (!o) els.projState.append("Loading projects…");
+  const state = store.error ? [o ? "Counts may be out of date: " : "Projects unavailable: ", store.error, " ",
+    h("button", { type: "button", class: "btn text", onclick: refreshOverview }, "Retry")]
+    : o && !o.projects.length ? ["No projects yet."] : !o ? ["Loading projects…"] : [];
+  regions.projState.render(JSON.stringify([store.error, !!o, o ? o.projects.length : 0]), () => state);
+}
+function drawHealth() {
+  regions.health.render(JSON.stringify([watcher, store.data ? store.data.herdr : null]), () => healthNodes(false));
 }
 
 // What the rail and bar mark as current: the project, its view (overview / chat / ledger) and the page.
@@ -175,24 +181,23 @@ export function setNav(project, view, page) {
 
 export function setWatcher(v) {
   watcher = v;
-  els.health.replaceChildren(...healthNodes(false));
+  drawHealth();
 }
 
 // The coordinator panel at the foot of the rail (project pages only).
 export function setSession(c) {
   const s = els.session;
   s.hidden = !c;
-  if (!c) { s.replaceChildren(); return; }
-  const [label, cls] = coordLabel(c.status);
-  const model = c.model ? shortModelLine(c) : "Model unknown";
-  const pct = c.context_pct;
-  s.replaceChildren(
+  const [label, cls] = c ? coordLabel(c.status) : [];
+  const model = c ? (c.model ? shortModelLine(c) : "Model unknown") : null;
+  const pct = c ? c.context_pct : null;
+  regions.session.render(JSON.stringify([label, cls, model, pct]), () => !c ? [] : [
     h("header", {}, h("h2", {}, "Coordinator"), h("span", { class: `status ${cls}` }, label)),
     h("p", {}, model),
     ...(pct !== null && pct !== undefined ? [
       h("div", { class: "row apart meta" }, h("span", {}, "Context used"), h("span", { class: "num" }, `${pct}%`)),
       h("div", { class: "context-bar", "aria-hidden": "true" }, h("span", { style: `width:${Math.max(0, Math.min(100, pct))}%` })),
-    ] : []));
+    ] : [])]);
 }
 
 function shortModelLine(c) {

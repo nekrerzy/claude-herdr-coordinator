@@ -2,7 +2,7 @@
 // four-track details) and the Terminals directory.
 "use strict";
 
-import { api, enc, every, h, icon, menu, openDialog, toast } from "./ui.js";
+import { api, enc, every, h, icon, menu, openDialog, region, toast } from "./ui.js";
 import { current, refreshOverview, setNav } from "./shell.js";
 import { openTerminal, terminalRecords } from "./overlays.js";
 
@@ -158,10 +158,13 @@ export function pageRepos(main, selectedName) {
   const filter = h("input", { class: "input", id: "repo-filter", type: "search", placeholder: "Filter by repo, path or project", autocomplete: "off" });
   const presetLabel = h("span", { class: "filter-label" }, "Filters");
   const presetBtn = h("button", { type: "button", class: "btn" }, icon("filter"), presetLabel, icon("down"));
-  menu(presetBtn, () => [h("div", { class: "label" }, "Filter repositories"), ...REPO_FILTERS.map(([value, label]) => {
+  // Arrow keys move between the radios (native); Enter, Space or a pointer click applies the choice and closes.
+  menu(presetBtn, (close) => [h("div", { class: "label" }, "Filter repositories"), ...REPO_FILTERS.map(([value, label]) => {
     const r = h("input", { type: "radio", name: "repo-preset", value, checked: preset === value });
-    r.addEventListener("change", () => { if (r.checked) { preset = value; draw(); presetBtn.click(); } });
-    return h("label", { class: "item" }, r, label);
+    const apply = () => { r.checked = true; preset = value; draw(); close(); };
+    r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); apply(); } });
+    r.addEventListener("click", (e) => { if (e.detail > 0) apply(); }); // keyboard-made clicks (arrows) have detail 0
+    return h("label", { class: "item", onclick: (e) => { if (e.detail > 0 && e.target !== r) apply(); } }, r, label);
   })], { label: "Filter repositories" });
   const count = h("span", { class: "num" });
   const tbody = h("tbody");
@@ -307,11 +310,12 @@ export function pageTerminals(main, pane) {
   const listBox = h("div", { class: "records" }, h("p", { class: "meta" }, "Loading panes…"));
   main.replaceChildren(pageTitle("Workspace", "Terminals"),
     h("section", { class: "panel" }, h("header", { class: "heading" }, h("h2", {}, "Coordinator and worker panes"), h("span", { class: "meta end" }, "Open one to watch it and type into it")), listBox));
+  const list = region(listBox, "terminals-page");
   every(5000, async () => {
     try {
       const { panes } = await api("/api/panes");
-      listBox.replaceChildren(...terminalRecords(panes, (p) => openTerminal(p)));
-    } catch (e) { listBox.replaceChildren(h("p", { class: "error" }, e.message)); }
+      list.render(JSON.stringify(panes), () => terminalRecords(panes, (p) => openTerminal(p)));
+    } catch (e) { list.render(`error:${e.message}`, () => [h("p", { class: "error" }, e.message)]); }
   });
   const open = (p) => { if (p) openTerminal(p, { onClose: () => { if (location.hash.startsWith("#/term/")) history.replaceState(null, "", "#/terminals"); } }); };
   open(pane);

@@ -127,3 +127,87 @@ def test_chat_list_logic_in_node():
         pytest.skip("no Node")
     r = subprocess.run([NODE, "--test", str(HERE / "js" / "chatlog.test.js")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
+
+
+# ---------------------------------------------------------------- poll-driven regions in a real browser
+@pytest.fixture
+def demo_server(tmp_path, monkeypatch):
+    """The demo sample served in-process; one worker pane flips working/idle so polls really redraw regions."""
+    import threading
+    import time
+
+    from conftest import PORT, FakeHerdr
+    from demo_world import make_demo_world
+
+    from coord_web.app import Config
+    from coord_web.server import build
+
+    for k in ("COORD_ROLE", "COORD_TASK", "COORD_HOME", "HERDR_WORKSPACE_ID"):
+        monkeypatch.delenv(k, raising=False)
+    world = make_demo_world(tmp_path, monkeypatch.setenv)
+    herdr = FakeHerdr()
+    herdr.panes, herdr.screens = world["panes"], world["screens"]
+    port = PORT + 6
+    cfg = Config(
+        root=world["root"], socket=herdr.address, claude_projects=world["claude"],
+        coord_bin=str(world["bindir"] / "coord"), coordinator_bin=str(world["bindir"] / "coord-coordinator"),
+        port=port, herdr_bin="/bin/false",
+    )  # fmt: skip
+    srv, _app, auth = build(cfg)
+    threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
+    stop = threading.Event()
+
+    def flip() -> None:
+        while not stop.wait(0.7):
+            p = herdr.panes.get("w6:p1")
+            if p:
+                p["agent_status"] = "idle" if p["agent_status"] == "working" else "working"
+
+    threading.Thread(target=flip, daemon=True).start()
+    time.sleep(0.1)
+    yield f"http://127.0.0.1:{port}/login?token={auth.login_token}"
+    stop.set()
+    srv.shutdown()
+    srv.server_close()
+    herdr.close()
+
+
+def test_polls_keep_focus_scroll_and_openers(demo_server, tmp_path):
+    """Each poll-driven region: focus an element (and scroll), let two polls pass, and nothing moved or leaked."""
+    if not CHROME or not NODE:
+        pytest.skip("needs Chromium/Chrome and Node")
+    profile = Path(tempfile.mkdtemp(prefix="cwp-", dir="/tmp"))  # Chromium's singleton socket path must be short
+    try:
+        env = {**os.environ, "HOME": str(profile), "TMPDIR": str(profile)}
+        cmd = [NODE, str(HERE / "js" / "polls.mjs"), CHROME, demo_server, str(profile / "p")]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    res = out["results"]
+    assert "error" not in res, res.get("error")
+    bad = []
+    regions = ("rail", "workers", "detail", "queue", "events", "ledger", "inbox", "terminals-dialog", "terminals-page")
+    for name in regions:
+        c = res[name]
+        moved = c.get("scroll") and c["scroll"][0] != c["scroll"][1]
+        if "error" in c or not c["sameKey"] or moved or c["menus"] != [0, 0]:
+            bad.append((name, c))
+    for name in ("workers", "detail", "events", "ledger"):  # their data did not change: the very same node
+        if not res[name].get("sameNode"):
+            bad.append((name, "rebuilt", res[name]))
+    for name in ("opener-detail", "opener-queue"):
+        if not res[name]["sameKey"] or res[name]["menus"] != [0, 0]:
+            bad.append((name, res[name]))
+    if res["opener-inbox"] is not True:
+        bad.append(("opener-inbox", res["opener-inbox"]))
+    if res["menu-open"] != {"open": True, "triggerConnected": True}:
+        bad.append(("menu-open", res["menu-open"]))
+    if res["menu-closed"] != {"menus": 0}:
+        bad.append(("menu-closed", res["menu-closed"]))
+    if res["filter-arrow"] != {"open": True, "focused": "mono"}:
+        bad.append(("filter-arrow", res["filter-arrow"]))
+    if res["filter-enter"]["open"] or not res["filter-enter"]["focused"].startswith("Filters"):
+        bad.append(("filter-enter", res["filter-enter"]))
+    assert not bad, bad
+    assert out["logs"] == []

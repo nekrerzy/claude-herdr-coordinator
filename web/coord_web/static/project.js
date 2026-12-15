@@ -3,12 +3,12 @@
 // /api/project/<name> every 5 s feeds it; rows and the dialog wells are keyed, so focus and selection survive it.
 "use strict";
 
-import { api, effortOf, enc, fmtDuration, fmtTime, h, icon, menu, modelOf, onLeave, pctOf, shortModel, toast, every } from "./ui.js";
+import { api, effortOf, enc, every, fmtDuration, fmtTime, h, icon, menu, modelOf, onLeave, pctOf, region, replaceKeeping, shortModel, toast } from "./ui.js";
 import { current, onOverview, refreshOverview, setNav, setSession, setWatcher, store, switchRows, totalNeeds } from "./shell.js";
 import { chatPanel } from "./chat.js";
 import {
   copyText, dialogScreen, keyButtons, openApproval, openDocs, openItem, openLedger, openTerminal, optionButtons,
-  queueItems, screenPre,
+  fillScreen, queueItems, screenPre,
 } from "./overlays.js";
 
 // stateLabel (SPEC table, top to bottom): [list label, full label, status class]
@@ -83,6 +83,7 @@ export function pageProject(main, name, view) {
   const context = h("span", {}, "Project");
   const crumbs = h("p", { class: "context" }, "Projects", h("span", { "aria-hidden": "true" }, " / "), context);
   const writes = h("span", { class: "row" });
+  const writesRegion = region(writes, `writes-${name}`);
   const switchBtn = h("button", { type: "button", class: "btn switch" }, h("span", {}, "Switch project"), icon("down"));
   menu(switchBtn, () => [switchRows(name), h("div", { class: "branch" }, h("a", { class: "btn plain", href: "#/new" }, icon("plus"), "New project"))], { wide: true, label: "Switch project" });
   const title = h("header", { class: "page-title" }, h("div", {}, crumbs, h("h1", {}, name)), h("div", { class: "row" }, writes, switchBtn));
@@ -102,12 +103,13 @@ export function pageProject(main, name, view) {
   const listCount = h("span", { class: "meta" });
   const set = h("div", { class: "task-set", role: "radiogroup", "aria-label": "All workers" });
   const listFoot = h("footer", { class: "row apart meta", hidden: true });
+  const listRegion = region(set, `workers-${name}`), footRegion = region(listFoot, `workers-foot-${name}`);
   const list = h("section", { class: "panel task-list", id: "workers", "aria-labelledby": "worker-title" },
     h("header", { class: "heading" }, h("h2", { id: "worker-title" }, "Workers", listCount),
       h("span", { class: "metric ctx" }, "Context"), h("span", { class: "metric" }, "Runtime"), h("span", {}, "Status")),
     set, listFoot);
   const selection = h("div", { class: "selection", "aria-live": "polite" });
-  let detailSig = null;
+  const detailRegion = region(selection, `detail-${name}`);
   const needsSection = h("section", { id: "needs", "aria-label": "Project activity" }, tiles, h("div", { class: "split" }, list, selection));
 
   // ---- conversation and ledger
@@ -119,6 +121,7 @@ export function pageProject(main, name, view) {
   });
   const ledgerCount = h("span", { class: "meta end" });
   const ledgerBody = h("div");
+  const ledgerRegion = region(ledgerBody, `ledger-${name}`);
   const ledger = h("section", { class: "panel ledger", id: "ledger", tabindex: "-1", "aria-labelledby": `ledger-title-${name}` },
     h("header", { class: "heading" }, h("h2", { id: `ledger-title-${name}` }, "Ledger"), ledgerCount), ledgerBody);
   const expanded = new Map(); // stream -> open
@@ -129,6 +132,7 @@ export function pageProject(main, name, view) {
   const queueSub = h("span", { class: "meta" });
   const queueRows = h("div", { class: "queue-rows" });
   const eventsList = h("ol", { class: "event-list", tabindex: "0", "aria-label": "Latest project events" });
+  const queueRegion = region(queueRows, `queue-${name}`), eventsRegion = region(eventsList, `events-${name}`);
   const feed = h("aside", { class: "side-feed", "aria-label": "Workspace requests and project events" },
     h("section", { class: "panel queue", "aria-labelledby": `queue-title-${name}` },
       h("header", { class: "heading" }, h("div", {}, h("h2", { id: `queue-title-${name}` }, "Needs you"), queueSub), queueNum), queueRows),
@@ -136,6 +140,7 @@ export function pageProject(main, name, view) {
       h("header", { class: "heading" }, h("h2", {}, "Recent events"), h("span", { class: "meta" }, name)), eventsList));
 
   const status = h("p", { class: "page-status", role: "status" }, "Loading the project…");
+  const statusRegion = region(status, `status-${name}`);
   main.replaceChildren(title, status, compact, needsSection, convo, feed);
 
   // ---------------------------------------------------------------- drawing
@@ -149,18 +154,23 @@ export function pageProject(main, name, view) {
     } else if (r.type === "coord") { id = `${name} / coordinator`; ttl = "Coordinator dialog"; lab = ["Needs you", "", "wait"]; }
     else if (r.type === "todo") { id = `Todo #${r.todo.id}${r.todo.stream ? " · " + r.todo.stream : ""}`; ttl = r.todo.text; lab = ["Todo", "", ""]; }
     else { id = `${name} / ${r.entry.task}`; ttl = r.entry.headline || r.entry.title; lab = r.label; }
-    const sig = JSON.stringify([id, ttl, ctx, rt, lab, verdict]);
+    // context and run time change on every poll: they stay out of the signature and are written in place
+    const sig = JSON.stringify([id, ttl, lab, verdict]);
     const cached = rowCache.get(r.key);
-    if (cached && cached.sig === sig) return cached.el;
+    if (cached && cached.sig === sig) {
+      cached.ctx.textContent = ctx || "–";
+      cached.rt.textContent = rt || "–";
+      return cached.el;
+    }
+    const ctxText = document.createTextNode(ctx || "–"), rtText = document.createTextNode(rt || "–");
     const input = h("input", { type: "radio", name: `worker-${name}`, value: r.key, "aria-controls": "worker-detail" });
     input.addEventListener("change", () => { if (input.checked) { chosen.set(filter, r.key); drawDetail(); } });
-    const el = h("label", { class: "task" }, input,
+    const el = h("label", { class: "task", "data-key": r.key }, input,
       h("span", {}, h("span", { class: "id" }, id), h("b", {}, ttl)),
-      h("span", { class: "metric ctx" }, h("span", { class: "sr" }, "Context "), ctx || "–"),
-      h("span", { class: "metric" }, h("span", { class: "sr" }, "Runtime "), rt || "–"),
+      h("span", { class: "metric ctx" }, h("span", { class: "sr" }, "Context "), ctxText),
+      h("span", { class: "metric" }, h("span", { class: "sr" }, "Runtime "), rtText),
       h("span", { class: "life" }, h("span", { class: `status ${lab[2]}` }, lab[0]), verdict ? h("span", { class: `verdict ${verdict[1]}` }, verdict[0]) : null));
-    if (cached && cached.el.contains(document.activeElement)) requestAnimationFrame(() => input.focus());
-    rowCache.set(r.key, { el, sig });
+    rowCache.set(r.key, { el, sig, ctx: ctxText, rt: rtText });
     return el;
   }
 
@@ -177,23 +187,19 @@ export function pageProject(main, name, view) {
     const keys = new Set(rows.map((r) => r.key));
     for (const k of [...rowCache.keys()]) if (!keys.has(k)) rowCache.delete(k);
     const same = els.length === set.children.length && els.every((el, i) => set.children[i] === el);
-    if (!same) {
-      const hadFocus = set.contains(document.activeElement) ? document.activeElement.value : null;
-      set.replaceChildren(...els);
-      if (hadFocus) { const again = set.querySelector(`input[value="${CSS.escape(hadFocus)}"]`); if (again) again.focus(); }
-    }
+    if (!same && rows.length) replaceKeeping(set, els);
     set.setAttribute("aria-label", FILTERS.find((f) => f[0] === filter)[1]);
     const sel = selected();
     for (const input of set.querySelectorAll("input")) input.checked = !!sel && input.value === sel.key;
     if (!rows.length) {
       const msg = { all: "No active workers.", needs: "Nothing needs you here.", running: "No worker is running.", review: "Nothing is ready for review.", validated: "No validated work on the board." }[filter];
-      set.replaceChildren(h("p", { class: "empty" }, msg));
-    }
+      listRegion.render(`empty:${msg}`, () => [h("p", { class: "empty" }, msg)]);
+    } else listRegion.reset();
     listCount.textContent = filter === "all" ? ` · ${v.workers.length}` : "";
     listFoot.hidden = filter === "all";
     const total = filter === "needs" ? v.needs.count : rows.length;
-    listFoot.replaceChildren(h("span", {}, filter === "needs" ? `${total} item${total === 1 ? " needs" : "s need"} you` : `Showing ${rows.length} of ${v.workers.length} workers`),
-      h("button", { type: "button", class: "btn text", onclick: showAll }, "Show all"));
+    const footText = filter === "needs" ? `${total} item${total === 1 ? " needs" : "s need"} you` : `Showing ${rows.length} of ${v.workers.length} workers`;
+    footRegion.render(footText, () => [h("span", {}, footText), h("button", { type: "button", class: "btn text", onclick: showAll }, "Show all")]);
   }
 
   function showAll() {
@@ -208,7 +214,7 @@ export function pageProject(main, name, view) {
     let st = dialogs.get(pane);
     if (!st) {
       st = dialogScreen(pane);
-      st.listeners.add(() => { if (detailSig && detailSig.includes(pane)) drawDetail(true); });
+      st.listeners.add(() => drawDetail());
       dialogs.set(pane, st);
       st.refresh();
     }
@@ -230,11 +236,11 @@ export function pageProject(main, name, view) {
     const left = m ? `${m.text}${m.verified ? " ✓" : ""} / ${e ? e.text + (e.verified ? " ✓" : "") : "?"}` : null;
     const pct = pctOf(ctx);
     const rows = [];
-    if (left || elapsed) rows.push(h("div", { class: "row meta apart" }, h("span", {}, left || ""), elapsed ? h("span", {}, `${elapsed} elapsed`) : null));
+    if (left || elapsed) rows.push(h("div", { class: "row meta apart" }, h("span", {}, left || ""), elapsed ? h("span", { class: "elapsed" }, `${elapsed} elapsed`) : null));
     if (ctx && ctx !== "-") {
       rows.push(h("div", { class: "usage meta" }, "Context",
         pct !== null ? h("span", { class: "meter", "aria-hidden": "true" }, h("span", { style: `width:${pct}%` })) : null,
-        h("span", {}, ctx)));
+        h("span", { class: "ctx-value" }, ctx)));
     }
     return rows.length ? h("div", { class: "facts" }, rows) : null;
   }
@@ -339,28 +345,34 @@ export function pageProject(main, name, view) {
       foot.length ? h("footer", {}, foot) : null);
   }
 
-  function drawDetail(force) {
+  // The detail redraws when what it shows changes; the worker's run time ticks on every poll and is written into
+  // its text in place, so a poll does not rebuild the panel (focus, scroll and menus stay).
+  function drawDetail() {
     const r = selected();
     const st = r && r.dialog ? dialogs.get(r.dialog.pane) : null;
-    const sig = JSON.stringify([filter, r, st ? [st.lines, st.options, st.error, st.sent] : null, r && r.type === "coord" ? v.coordinator : null]);
-    if (!force && sig === detailSig) return;
-    if (force && sig === detailSig) return;
-    detailSig = sig;
-    const hadFocus = selection.contains(document.activeElement);
-    selection.replaceChildren(detailFor(r));
-    if (hadFocus) { const f = selection.querySelector("footer .btn, .heading .btn"); if (f) f.focus(); }
+    // run time, context and the dialog's screen change on every poll: kept out of the signature, written in place
+    const stable = r && r.w ? { ...r, w: { ...r.w, runtime_s: null, ctx: r.w.ctx && r.w.ctx !== "-" ? "set" : r.w.ctx } } : r;
+    const coord = r && r.type === "coord" ? { ...v.coordinator, context_pct: null, ctx: null, runtime_s: null } : null;
+    detailRegion.render(JSON.stringify([filter, stable, st ? [!!st.lines, st.options, st.error, st.sent] : null, coord]),
+      () => [detailFor(r)]);
+    const w = r && r.w;
+    const elapsed = selection.querySelector(".elapsed");
+    if (elapsed && w) elapsed.textContent = `${fmtDuration(w.runtime_s)} elapsed`;
+    const cp = v.coordinator.context_pct;
+    const ctx = w ? w.ctx : coord && cp !== null && cp !== undefined ? `${cp}%` : null;
+    const val = selection.querySelector(".ctx-value"), bar = selection.querySelector(".usage .meter > span");
+    if (val && ctx) val.textContent = ctx;
+    if (bar && pctOf(ctx) !== null) bar.style.width = `${pctOf(ctx)}%`;
+    const pre = selection.querySelector(".approval pre");
+    if (pre && st) fillScreen(pre, st);
   }
 
   function drawLedger() {
     const streams = v.streams.slice(0, 4);
     ledgerCount.textContent = v.streams.length ? `${v.streams.length} stream${v.streams.length === 1 ? "" : "s"}` : "";
-    if (!streams.length) { ledgerBody.replaceChildren(h("p", { class: "empty" }, "No streams yet.")); return; }
-    const sig = JSON.stringify(streams);
-    if (ledgerBody.dataset.sig === sig) return;
-    ledgerBody.dataset.sig = sig;
-    ledgerBody.replaceChildren(...streams.map((s, i) => {
+    ledgerRegion.render(JSON.stringify(streams), () => !streams.length ? [h("p", { class: "empty" }, "No streams yet.")] : streams.map((s, i) => {
       const open = expanded.has(s.name) ? expanded.get(s.name) : (streams.length <= 2 || i === 0);
-      const d = h("details", { class: "stream", open },
+      const d = h("details", { class: "stream", open, "data-key": s.name },
         h("summary", {}, icon("right"), h("b", {}, s.name)),
         h("div", {}, s.state ? h("p", {}, s.state) : null,
           s.next ? h("p", {}, h("b", {}, "Next"), " · ", s.next) : null,
@@ -374,8 +386,7 @@ export function pageProject(main, name, view) {
 
   function drawEvents() {
     const ev = v.events || [];
-    if (!ev.length) { eventsList.replaceChildren(h("li", { class: "meta" }, "No recent events.")); return; }
-    eventsList.replaceChildren(...ev.map((e) => {
+    eventsRegion.render(JSON.stringify(ev), () => !ev.length ? [h("li", { class: "meta" }, "No recent events.")] : ev.map((e) => {
       const t = fmtTime(e.ts);
       // watcher texts start with their kind ("ready_for_review: ..."): the kind is shown as a label instead
       const text = String(e.text || "").replace(new RegExp(`^${e.kind}:\\s*`), "");
@@ -392,22 +403,22 @@ export function pageProject(main, name, view) {
     queueNum.textContent = store.data ? String(total) : "–";
     queueNum.classList.toggle("zero", !total);
     queueSub.textContent = store.data ? (total ? `Across ${projects.size} project${projects.size === 1 ? "" : "s"}` : "All clear") : "Loading…";
-    const focused = queueRows.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    const rows = [];
-    if (store.error) rows.push(h("p", { class: "empty" }, `Refresh failed: ${store.error} `, h("button", { type: "button", class: "btn text", onclick: refreshOverview }, "Retry")));
-    if (store.data && !items.length) rows.push(h("p", { class: "empty" }, "Nothing needs you in any project."));
-    for (const q of items) {
-      rows.push(h("button", { type: "button", class: "queue-row", "data-key": q.key, onclick: () => openItem(q) },
-        h("span", { class: "summary" }, h("span", { class: "meta" }, h("span", {}, q.project), h("span", { class: `kind ${q.cls}` }, q.label)), h("b", {}, q.title)),
-        icon("right")));
-    }
-    queueRows.replaceChildren(...rows);
-    if (focused) { const again = queueRows.querySelector(`[data-key="${CSS.escape(focused)}"]`); if (again) again.focus(); }
+    queueRegion.render(JSON.stringify([store.error, !!store.data, items]), () => {
+      const rows = [];
+      if (store.error) rows.push(h("p", { class: "empty" }, `Refresh failed: ${store.error} `, h("button", { type: "button", class: "btn text", onclick: refreshOverview }, "Retry")));
+      if (store.data && !items.length) rows.push(h("p", { class: "empty" }, "Nothing needs you in any project."));
+      for (const q of items) {
+        rows.push(h("button", { type: "button", class: "queue-row", "data-key": q.key, onclick: () => openItem(q) },
+          h("span", { class: "summary" }, h("span", { class: "meta" }, h("span", {}, q.project), h("span", { class: `kind ${q.cls}` }, q.label)), h("b", {}, q.title)),
+          icon("right")));
+      }
+      return rows;
+    });
   }
 
   function drawHeader() {
     context.textContent = v.description || "Project";
-    writes.replaceChildren(...v.writes.map((w) => h("a", { class: "btn plain writes", href: `#/repos/${enc(w)}` }, icon("repo"), `Writes ${w}`)));
+    writesRegion.render(JSON.stringify(v.writes), () => v.writes.map((w) => h("a", { class: "btn plain writes", href: `#/repos/${enc(w)}` }, icon("repo"), `Writes ${w}`)));
   }
 
   function draw() {
@@ -445,12 +456,14 @@ export function pageProject(main, name, view) {
     try { next = await api(`/api/project/${enc(name)}`); } catch (e) {
       status.hidden = false;
       status.className = "page-status error";
-      status.replaceChildren(v ? `Refresh failed (${e.message}); showing the last loaded state. ` : `Could not load ${name}: ${e.message} `,
-        h("button", { type: "button", class: "btn text", onclick: () => refresh() }, "Retry"));
-      if (e.status === 404) status.replaceChildren(`No project named ${name}. `, h("a", { href: "#/" }, "Open another project"));
+      statusRegion.render(JSON.stringify([!!v, e.status, e.message]), () => e.status === 404
+        ? [`No project named ${name}. `, h("a", { href: "#/" }, "Open another project")]
+        : [v ? `Refresh failed (${e.message}); showing the last loaded state. ` : `Could not load ${name}: ${e.message} `,
+          h("button", { type: "button", class: "btn text", onclick: () => refresh() }, "Retry")]);
       return;
     }
     status.hidden = true;
+    statusRegion.reset();
     v = next;
     drawHeader();
     const c = v.coordinator;

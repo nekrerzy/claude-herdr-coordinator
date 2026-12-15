@@ -3,7 +3,7 @@
 // Every one keeps its owning project and pane, so a decision always goes to the right place.
 "use strict";
 
-import { api, enc, fmtTime, h, icon, openDialog, toast } from "./ui.js";
+import { api, enc, fmtTime, h, icon, openDialog, region, toast } from "./ui.js";
 import { onOverview, refreshOverview, store } from "./shell.js";
 
 // ---------------------------------------------------------------- the workspace queue
@@ -32,10 +32,12 @@ export function openItem(q) {
 export function openInbox() {
   const dlg = openDialog({ title: "Needs you", sub: " ", body: [] });
   const sub = dlg.titleEl.nextSibling;
+  const list = region(dlg.body, "inbox");
   const draw = () => {
     const items = queueItems(store.data);
     const projects = [...new Set(items.map((q) => q.project))];
     sub.textContent = items.length ? `${items.length} item${items.length === 1 ? "" : "s"} across ${projects.length} project${projects.length === 1 ? "" : "s"}` : "";
+    list.render(JSON.stringify([store.error, !!store.data, items]), () => {
     const kids = [];
     if (!store.data && store.error) kids.push(h("p", { class: "error" }, `Could not load the workspace: ${store.error}`), h("button", { type: "button", class: "btn", onclick: refreshOverview }, "Retry"));
     else if (!store.data) kids.push(h("p", { class: "meta" }, "Loading…"));
@@ -48,9 +50,8 @@ export function openInbox() {
             h("span", {}, h("span", { class: q.cls }, q.label), ` · ${q.title}`), icon("right")))));
       }
     }
-    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
-    dlg.setBody(kids);
-    if (focused) { const again = dlg.body.querySelector(`[data-key="${CSS.escape(focused)}"]`); if (again) again.focus(); }
+    return kids;
+    });
   };
   const off = onOverview(draw);
   dlg.el.addEventListener("close", off);
@@ -286,28 +287,22 @@ export function openLedger(project, stream) {
 // ---------------------------------------------------------------- terminals
 export function terminalRecords(panes, onPick) {
   if (!panes.length) return [h("p", { class: "meta" }, "No coordinator or worker panes in any registry.")];
-  return panes.map((p) => h("button", { type: "button", class: "record", "data-pane": p.pane, onclick: () => onPick(p.pane) },
+  return panes.map((p) => h("button", { type: "button", class: "record", "data-pane": p.pane, "data-key": p.pane, onclick: () => onPick(p.pane) },
     h("span", {}, h("b", {}, `${p.project} / ${p.role === "coordinator" ? "coordinator" : p.task}`), h("br"), h("span", { class: "meta mono" }, p.pane)),
     h("span", { class: "row meta" }, p.live ? (p.status || "no agent") : "pane gone", icon("right"))));
 }
 
 export function openTerminals() {
   const dlg = openDialog({ kind: "modal wide", title: "Terminals", sub: "Coordinator and worker panes", body: [h("p", { class: "meta" }, "Loading panes…")] });
-  let alive = true, sig = null;
-  // Redraw only when the list changed, then put focus back on the same pane's row and keep the scroll position.
+  let alive = true;
+  const list = region(dlg.body, "terminals-dialog");
   const load = async () => {
-    let next;
+    const top = dlg.el.scrollTop; // on short screens the dialog itself scrolls
     try {
       const { panes } = await api("/api/panes");
-      next = [JSON.stringify(panes), () => h("div", {}, terminalRecords(panes, (pane) => openTerminal(pane)))];
-    } catch (e) { next = [`error:${e.message}`, () => h("p", { class: "error" }, e.message)]; }
-    if (!alive || next[0] === sig) return;
-    sig = next[0];
-    const focused = dlg.body.contains(document.activeElement) ? document.activeElement.dataset.pane : null;
-    const top = [dlg.body.scrollTop, dlg.el.scrollTop]; // the body scrolls, or the dialog on short screens
-    dlg.setBody(next[1]());
-    [dlg.body.scrollTop, dlg.el.scrollTop] = top;
-    if (focused) (dlg.body.querySelector(`[data-pane="${CSS.escape(focused)}"]`) || dlg.el.querySelector(".overlay-head .btn")).focus();
+      if (alive) list.render(JSON.stringify(panes), () => [h("div", {}, terminalRecords(panes, (pane) => openTerminal(pane)))]);
+    } catch (e) { if (alive) list.render(`error:${e.message}`, () => [h("p", { class: "error" }, e.message)]); }
+    dlg.el.scrollTop = top;
   };
   load();
   const t = setInterval(load, 5000);

@@ -140,11 +140,79 @@ export function toast(msg, err) {
 }
 function hideToast() { try { $("toast").hidePopover(); } catch (_) { /* closed */ } }
 
+// ---------------------------------------------------------------- poll-driven regions
+// Every part of a page that a poll redraws goes through region(): it re-renders only when the data's signature
+// changed, and then puts back keyboard focus (matched by a stable key), the scroll positions inside it, and the
+// opener of an overlay that is still open (see openDialog). Values that tick on every poll (run times) stay out of
+// the signature and are written into their text nodes in place.
+const FOCUSABLE = "a[href],button,input,select,textarea,summary,[tabindex]:not([tabindex='-1'])";
+
+// A key for a focusable element that survives a re-render: its row's data-key (and its place in that row), else
+// what the control is and says.
+export function focusKey(el, root) {
+  const row = el.closest("[data-key]");
+  if (row && root.contains(row)) {
+    return row === el ? `k\u0000${row.dataset.key}` : `k\u0000${row.dataset.key}\u0000${[...row.querySelectorAll(FOCUSABLE)].indexOf(el)}`;
+  }
+  const label = el.getAttribute("aria-label") || (el.textContent || "").trim().slice(0, 80);
+  return `t\u0000${el.tagName}\u0000${el.getAttribute("name") || ""}\u0000${el.getAttribute("value") || ""}\u0000${el.getAttribute("href") || ""}\u0000${label}`;
+}
+export function findByKey(root, key) {
+  return [...root.querySelectorAll(FOCUSABLE)].find((e) => focusKey(e, root) === key) || null;
+}
+function scrollKey(el, root) {
+  const sel = el.dataset.scroll ? `[data-scroll="${CSS.escape(el.dataset.scroll)}"]` : `${el.tagName.toLowerCase()}${[...el.classList].map((c) => "." + CSS.escape(c)).join("")}`;
+  return [sel, [...root.querySelectorAll(sel)].indexOf(el)];
+}
+
+// Replace root's children, keeping focus and scroll. Nodes passed in again may be the same nodes (reused rows).
+export function replaceKeeping(root, kids) {
+  const active = document.activeElement;
+  const key = active && active !== document.body && root.contains(active) ? focusKey(active, root) : null;
+  const scrolls = [[null, root.scrollTop, root.scrollLeft]];
+  for (const el of root.querySelectorAll("*")) if (el.scrollTop || el.scrollLeft) scrolls.push([scrollKey(el, root), el.scrollTop, el.scrollLeft]);
+  root.replaceChildren(...[kids].flat(3).filter((k) => k !== null && k !== undefined && k !== false));
+  const restore = () => {
+    for (const [k, top, left] of scrolls) {
+      const el = k ? root.querySelectorAll(k[0])[k[1]] : root;
+      if (el) { el.scrollTop = top; el.scrollLeft = left; }
+    }
+  };
+  restore();
+  requestAnimationFrame(restore); // after any first-fill scrolling of the new nodes
+  if (key && !root.contains(document.activeElement)) {
+    const again = findByKey(root, key);
+    if (again) again.focus({ preventScroll: true });
+  }
+}
+
+// region(el, name): render(signature, build) redraws el only when the signature changed. The name marks the region
+// so an overlay opened from inside it can find its opener again after a redraw.
+export function region(el, name) {
+  el.dataset.region = name;
+  let sig;
+  return {
+    el,
+    render(next, build) {
+      if (next === sig) return false;
+      sig = next;
+      replaceKeeping(el, build());
+      return true;
+    },
+    reset() { sig = undefined; },
+  };
+}
+
 // ---------------------------------------------------------------- dialogs
 // A modal <dialog>: the page is inert behind it, focus stays inside, Esc closes the top one, and focus returns to
 // the control that opened it. kind: "modal" | "modal wide" | "drawer" | "console".
 export function openDialog({ kind = "modal", title, sub, label, role = "dialog", head, body, foot, tabs, onClose, closeLabel = "Close" }) {
-  const opener = document.activeElement;
+  const active = document.activeElement;
+  const fromMenu = active && active.closest ? active.closest(".menu") : null;
+  const opener = fromMenu && fromMenu.trigger ? fromMenu.trigger : active;
+  // If a poll redraws the opener's region while the overlay is open, focus returns to its replacement.
+  const home = opener && opener.closest ? opener.closest("[data-region]") : null;
+  const openerAt = home ? [home.dataset.region, focusKey(opener, home)] : null;
   const id = `dlg-${Math.random().toString(36).slice(2, 9)}`;
   const titleEl = h("h2", { id }, title);
   const close = h("button", { type: "button", class: "btn icon", "aria-label": closeLabel }, icon("close"));
@@ -166,7 +234,12 @@ export function openDialog({ kind = "modal", title, sub, label, role = "dialog",
     closed = true;
     try { if (onClose) onClose(); } finally {
       dlg.remove();
-      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+      let back = opener && opener.isConnected ? opener : null;
+      if (!back && openerAt) {
+        const r = document.querySelector(`[data-region="${CSS.escape(openerAt[0])}"]`);
+        back = r && findByKey(r, openerAt[1]);
+      }
+      if (back && typeof back.focus === "function") back.focus();
     }
   });
   document.body.append(dlg);
@@ -182,16 +255,11 @@ export function closeAllDialogs() {
 // ---------------------------------------------------------------- menus
 // A popover menu aligned with its trigger's edge, flipped to stay in the viewport; closes on selection, outside
 // click or Esc. build() returns the rows (rebuilt on every open so they are current).
-export function menu(trigger, build, { wide = false, label = "Menu", align = "end", persist = false } = {}) {
-  const box = h("div", { class: "menu" + (wide ? " wide" : ""), popover: "auto", role: "group", "aria-label": label });
-  document.body.append(box);
+export function menu(trigger, build, { wide = false, label = "Menu", align = "end" } = {}) {
+  // The popover exists only while it is open, so a redrawn trigger never leaves a box behind in <body>.
   trigger.setAttribute("aria-haspopup", "true");
   trigger.setAttribute("aria-expanded", "false");
-  box.addEventListener("toggle", (e) => {
-    trigger.setAttribute("aria-expanded", String(e.newState === "open"));
-    if (e.newState === "closed" && box.contains(document.activeElement)) trigger.focus();
-  });
-  box.addEventListener("click", (e) => { if (e.target.closest("a,button:not([data-keep])")) box.hidePopover(); });
+  let box = null, closedAt = 0;
   function place() {
     const r = trigger.getBoundingClientRect();
     const w = box.offsetWidth, hgt = box.offsetHeight, vw = innerWidth, vh = innerHeight;
@@ -204,16 +272,32 @@ export function menu(trigger, build, { wide = false, label = "Menu", align = "en
     box.style.left = `${left}px`;
     box.style.top = `${Math.max(8, Math.min(top, vh - 8 - hgt))}px`;
   }
-  box.style.position = "fixed";
-  box.style.inset = "auto";
+  const close = () => { if (box && box.matches(":popover-open")) box.hidePopover(); };
   trigger.addEventListener("click", () => {
-    if (box.matches(":popover-open")) { box.hidePopover(); return; }
-    box.replaceChildren(...build().flat().filter(Boolean));
+    if (box) { close(); return; }
+    if (performance.now() - closedAt < 250) return; // this click's pointerdown just light-dismissed it
+    box = h("div", { class: "menu" + (wide ? " wide" : ""), popover: "auto", role: "group", "aria-label": label });
+    box.trigger = trigger; // an overlay opened from an item returns focus here
+    box.style.position = "fixed";
+    box.style.inset = "auto";
+    box.addEventListener("toggle", (e) => {
+      if (e.newState !== "closed") return;
+      trigger.setAttribute("aria-expanded", "false");
+      const had = box.contains(document.activeElement);
+      closedAt = performance.now();
+      box.remove();
+      box = null;
+      if (had && trigger.isConnected) trigger.focus();
+    });
+    box.addEventListener("click", (e) => { if (e.target.closest("a,button:not([data-keep])")) close(); });
+    box.replaceChildren(...build(close).flat().filter(Boolean));
+    document.body.append(box);
     box.showPopover();
+    trigger.setAttribute("aria-expanded", "true");
     place();
-    const first = box.querySelector("[autofocus],a,button:not(:disabled),input");
+    const first = box.querySelector("[autofocus],input:checked,a,button:not(:disabled),input");
     if (first) first.focus();
   });
-  if (!persist) onLeave(() => box.remove());
-  return box;
+  onLeave(close);
+  return { close };
 }
