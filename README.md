@@ -50,7 +50,7 @@ rather than being dropped.
 
 | Tool | Minimum | Why |
 |---|---|---|
-| Linux or macOS | | Linux is tested. macOS should work (stdlib only, no `/proc` dependency) but is untested |
+| Linux or macOS | | Linux is tested. macOS is checked statically only (no `/proc`, `readlink -f`, `xdg-open` or other Linux-only calls in the installer and web UI) and has not been run |
 | Python | 3.12, as `python3` on PATH | runs `bin/coord` (stdlib only) |
 | git | 2.28 | worktrees, `git init -b` |
 | Herdr (`herdr`) | 0.9.1 | panes, agent control, event stream |
@@ -65,8 +65,8 @@ installer refuses them.
 ```bash
 git clone <this repo> ~/src/coord && cd ~/src/coord
 scripts/install.sh --dry-run     # show what would happen
-scripts/install.sh               # check prerequisites, link coord + coord-coordinator into ~/.local/bin,
-                                 # create ~/.local/share/coord with a default policy.json
+scripts/install.sh               # check prerequisites, link coord, coord-coordinator and coord-web into
+                                 # ~/.local/bin, create ~/.local/share/coord with a default policy.json
 coord doctor                     # read-only health check
 ```
 
@@ -84,6 +84,19 @@ clone and never touches your state.
 3. Talk to the coordinator. To try it on throwaway repos first, run `scripts/demo-setup.sh`, then start the
    coordinator with `COORD_HOME=~/.local/share/coord-demo coord-coordinator`. The demo repos go in
    `~/coord-demo` (override with `COORD_DEMO_DIR`).
+
+## Web UI
+
+A browser front end over coord: what needs you across projects, each coordinator's chat, workers, ledgers and
+terminals. Run it yourself in a Herdr pane (not as a worker):
+
+```bash
+coord-web                        # prints a one-time login link; open it in a browser on this machine
+coord-web --port 24291           # or COORD_WEB_PORT; the default port is 24290
+```
+
+It listens on 127.0.0.1 only. Press Enter in its terminal for a new login link, Ctrl-C to stop it.
+`coord doctor` checks that it can start. Options, screens and the security model are in `web/README.md`.
 
 ## Your repositories and state
 

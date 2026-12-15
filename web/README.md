@@ -9,7 +9,7 @@ running in Herdr exactly as before; this is a front end over it. Python stdlib o
 In any Herdr pane (not a coord worker: workers are denied Herdr and coordinator commands):
 
 ```
-web/run.sh                 # same as: python3 web/coord_web/server.py --port 24290
+coord-web                  # linked by scripts/install.sh; same as web/run.sh or python3 web/coord_web/server.py
 ```
 
 It prints a login URL with a one-time token. Open it in a browser on the same machine. Press Enter in the server's
@@ -17,6 +17,10 @@ terminal for a new one-time login URL (another browser, or after a cookie loss).
 
 Options: `--port N` (or `COORD_WEB_PORT`), `--socket PATH` (default `HERDR_SOCKET_PATH` or
 `~/.config/herdr/herdr.sock`), `--root DIR` (coord root; default `COORD_ROOT` or `~/.local/share/coord`).
+Herdr sets `HERDR_SOCKET_PATH` in its panes, so the socket default is right on Linux and macOS alike; outside a
+pane, or if Herdr puts its socket elsewhere, pass `--socket`. `coord doctor` checks the socket and the port.
+The UI prints the login link and never opens a browser itself. It reads the same paths on Linux and macOS:
+`~/.claude/projects` (Claude Code transcripts) and `~/.local/share/coord` (or `COORD_ROOT` / `COORD_HOME`).
 
 ## Screens
 
