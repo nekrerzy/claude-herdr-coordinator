@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coord</title>
+<link rel="stylesheet" href="/static/vendor/xterm-6.0.0.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="#/">COORD</a>
+  <span id="crumb" class="crumb"></span>
+  <span class="grow"></span>
+  <span id="watcher" class="status-dot hidden"></span>
+  <span id="herdr" class="muted small"></span>
+  <a class="btn-ghost" href="#/repos">Repos</a>
+  <a class="btn-ghost" href="#/terminals">Terminals</a>
+</header>
+<div id="app"></div>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-box">
+    <div class="modal-head"><h2 id="modal-title"></h2><span class="grow"></span><button type="button" id="modal-close" class="btn">Close</button></div>
+    <pre id="modal-body" class="mono"></pre>
+  </div>
+</div>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/static/vendor/xterm-6.0.0.js"></script>
+<script src="/static/vendor/addon-fit-0.11.0.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

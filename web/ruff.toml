@@ -1,0 +1,6 @@
+# The repo's ruff config only includes bin/coord and tests/; this one lints web/ with the same rules.
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "B", "I", "UP"]
