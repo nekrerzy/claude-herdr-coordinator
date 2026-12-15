@@ -125,14 +125,16 @@ def test_style_attributes_are_not_rendered(rendered):
 def test_chat_list_logic_in_node():
     if not NODE:
         pytest.skip("no Node")
-    r = subprocess.run([NODE, "--test", str(HERE / "js" / "chatlog.test.js")], capture_output=True, text=True)
+    tests = [str(HERE / "js" / "chatlog.test.js"), str(HERE / "js" / "ledgerdoc.test.js")]
+    r = subprocess.run([NODE, "--test", *tests], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
 
 
-# ---------------------------------------------------------------- poll-driven regions in a real browser
-@pytest.fixture
-def demo_server(tmp_path, monkeypatch):
-    """The demo sample served in-process; one worker pane flips working/idle so polls really redraw regions."""
+# ---------------------------------------------------------------- the UI in a real browser (tests/js/polls.mjs)
+@pytest.fixture(scope="module")
+def browser(tmp_path_factory):
+    """One headless Chromium run over the demo sample, served in-process; one worker pane flips working/idle so polls
+    really redraw regions. Returns polls.mjs's output: {results, logs}."""
     import threading
     import time
 
@@ -142,63 +144,67 @@ def demo_server(tmp_path, monkeypatch):
     from coord_web.app import Config
     from coord_web.server import build
 
-    for k in ("COORD_ROLE", "COORD_TASK", "COORD_HOME", "HERDR_WORKSPACE_ID"):
-        monkeypatch.delenv(k, raising=False)
-    world = make_demo_world(tmp_path, monkeypatch.setenv)
-    herdr = FakeHerdr()
-    herdr.panes, herdr.screens = world["panes"], world["screens"]
-    port = PORT + 6
-    cfg = Config(
-        root=world["root"], socket=herdr.address, claude_projects=world["claude"],
-        coord_bin=str(world["bindir"] / "coord"), coordinator_bin=str(world["bindir"] / "coord-coordinator"),
-        port=port, herdr_bin="/bin/false",
-    )  # fmt: skip
-    srv, _app, auth = build(cfg)
-    threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
-    stop = threading.Event()
-
-    def flip() -> None:
-        while not stop.wait(0.7):
-            p = herdr.panes.get("w6:p1")
-            if p:
-                p["agent_status"] = "idle" if p["agent_status"] == "working" else "working"
-
-    threading.Thread(target=flip, daemon=True).start()
-    time.sleep(0.1)
-    yield f"http://127.0.0.1:{port}/login?token={auth.login_token}"
-    stop.set()
-    srv.shutdown()
-    srv.server_close()
-    herdr.close()
-
-
-def test_polls_keep_focus_scroll_and_openers(demo_server, tmp_path):
-    """Each poll-driven region: focus an element (and scroll), let two polls pass, and nothing moved or leaked."""
     if not CHROME or not NODE:
         pytest.skip("needs Chromium/Chrome and Node")
-    profile = Path(tempfile.mkdtemp(prefix="cwp-", dir="/tmp"))  # Chromium's singleton socket path must be short
-    try:
-        env = {**os.environ, "HOME": str(profile), "TMPDIR": str(profile)}
-        cmd = [NODE, str(HERE / "js" / "polls.mjs"), CHROME, demo_server, str(profile / "p")]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
-    finally:
-        shutil.rmtree(profile, ignore_errors=True)
+    with pytest.MonkeyPatch.context() as mp:
+        for k in ("COORD_ROLE", "COORD_TASK", "COORD_HOME", "HERDR_WORKSPACE_ID"):
+            mp.delenv(k, raising=False)
+        world = make_demo_world(tmp_path_factory.mktemp("demo"), mp.setenv)
+        herdr = FakeHerdr()
+        herdr.panes, herdr.screens = world["panes"], world["screens"]
+        port = PORT + 6
+        cfg = Config(
+            root=world["root"], socket=herdr.address, claude_projects=world["claude"],
+            coord_bin=str(world["bindir"] / "coord"), coordinator_bin=str(world["bindir"] / "coord-coordinator"),
+            port=port, herdr_bin="/bin/false",
+        )  # fmt: skip
+        srv, _app, auth = build(cfg)
+        threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True).start()
+        stop = threading.Event()
+
+        def flip() -> None:
+            while not stop.wait(0.7):
+                p = herdr.panes.get("w6:p1")
+                if p:
+                    p["agent_status"] = "idle" if p["agent_status"] == "working" else "working"
+
+        threading.Thread(target=flip, daemon=True).start()
+        time.sleep(0.1)
+        profile = Path(tempfile.mkdtemp(prefix="cwp-", dir="/tmp"))  # Chromium's singleton socket path must be short
+        try:
+            env = {**os.environ, "HOME": str(profile), "TMPDIR": str(profile)}
+            login = f"http://127.0.0.1:{port}/login?token={auth.login_token}"
+            cmd = [NODE, str(HERE / "js" / "polls.mjs"), CHROME, login, str(profile / "p")]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=150, env=env)
+        finally:
+            shutil.rmtree(profile, ignore_errors=True)
+            stop.set()
+            srv.shutdown()
+            srv.server_close()
+            herdr.close()
     out = json.loads(r.stdout.strip().splitlines()[-1])
-    res = out["results"]
-    assert "error" not in res, res.get("error")
+    assert "error" not in out["results"], out["results"].get("error")
+    return out
+
+
+def test_polls_keep_focus_scroll_and_openers(browser):
+    """Each poll-driven region: focus an element (and scroll), let two polls pass, and nothing moved or leaked."""
+    res = browser["results"]
     bad = []
-    regions = ("rail", "workers", "detail", "queue", "events", "ledger", "inbox", "terminals-dialog", "terminals-page")
-    for name in regions:
+    regions = ("rail", "workers", "detail", "queue", "events", "ledger", "stream-picker", "worker-rows", "queue-chat")
+    for name in (*regions, "inbox", "terminals-dialog", "terminals-page"):
         c = res[name]
         moved = c.get("scroll") and c["scroll"][0] != c["scroll"][1]
         if "error" in c or not c["sameKey"] or moved or c["menus"] != [0, 0]:
             bad.append((name, c))
-    for name in ("workers", "detail", "events", "ledger"):  # their data did not change: the very same node
+    for name in ("workers", "detail", "events", "ledger", "stream-picker"):  # their data did not change: the same node
         if not res[name].get("sameNode"):
             bad.append((name, "rebuilt", res[name]))
-    for name in ("opener-detail", "opener-queue"):
+    for name in ("opener-detail", "opener-queue", "opener-drawer"):
         if not res[name]["sameKey"] or res[name]["menus"] != [0, 0]:
             bad.append((name, res[name]))
+    if res["drawer"] != {"open": True, "detail": True, "title": "schema-check"}:
+        bad.append(("drawer", res["drawer"]))
     if res["opener-inbox"] is not True:
         bad.append(("opener-inbox", res["opener-inbox"]))
     if res["menu-open"] != {"open": True, "triggerConnected": True}:
@@ -210,4 +216,41 @@ def test_polls_keep_focus_scroll_and_openers(demo_server, tmp_path):
     if res["filter-enter"]["open"] or not res["filter-enter"]["focused"].startswith("Filters"):
         bad.append(("filter-enter", res["filter-enter"]))
     assert not bad, bad
-    assert out["logs"] == []
+    assert browser["logs"] == []
+
+
+def test_each_view_has_one_job(browser):
+    """Overview: workers; Coordinator: the chat; Ledger: the ledger. No Switch project button anywhere."""
+    res = browser["results"]
+    base = {"switchProject": False, "chat": False, "workers": False, "ledger": False}
+    assert res["view-overview"] == {**base, "view": "overview", "workers": True, "feed": ["Needs you", "Recent events"]}
+    assert res["view-coordinator"] == {**base, "view": "chat", "chat": True, "feed": ["Needs you", "Workers"]}
+    assert res["view-ledger"] == {**base, "view": "ledger", "ledger": True, "feed": ["Needs you", "Recent events"]}
+    lp = res["ledger-parts"]
+    assert lp["parts"] == ["next", "state", "decisions", "facts", "log"]
+    assert lp["firstLog"].startswith("2026-12-14 14:40") and lp["logShown"] == 15 and lp["older"] == "Show 1 older"
+    assert lp["sources"] == [
+        "Source: user, 2026-12-10",
+        "Source: ledger-export result.md",
+        "Source: review FAIL by agy",
+    ]
+
+
+def test_needs_you_shows_this_projects_items(browser):
+    res = browser["results"]
+    for project in ("payments-api", "reporting"):
+        q = res[f"queue-{project}"]
+        assert q["keys"] and all(k.startswith(f"{project}|") for k in q["keys"]), q
+        assert q["num"] == str(len(q["keys"])) and q["all"] == "All projects (7)", q
+
+
+def test_chat_turns_and_bang_commands(browser):
+    res = browser["results"]
+    t = res["turns"]
+    assert t["speakers"] == ["you:You", "coordinator:Coordinator", "ran:You ran", "you:You", "coordinator:Coordinator"]
+    assert t["headsWithTime"] and t["toolsInCoordinator"] and not t["caveat"]
+    sh = res["shell"]
+    assert sh["cmd"] == "$ git -C exports log --oneline -3" and sh["closed"]
+    assert sh["shown"] == 40 and sh["label"] == "Show all 60 lines" and sh["all"] == 60
+    assert sh["literal"] and sh["elements"] == 0 and not sh["ran"]  # the output is text: no element, nothing ran
+    assert sh["errors"] == "warning: 2 commits not pushed"

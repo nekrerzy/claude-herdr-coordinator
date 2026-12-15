@@ -6,6 +6,8 @@ Items the page draws:
   {"kind": "tool",      "id", "ts", "name", "summary", "input"}     a tool call (a chip; input on expand)
   {"kind": "result",    "id", "ts", "tool_use_id", "text", "error"} a tool call's result (attached to its chip)
   {"kind": "event",     "id", "ts", "text"}                         a slash command, compaction, notification
+  {"kind": "shell",     "id", "ts", "command"}                      a command the user ran with `!` in Claude Code
+  {"kind": "shell_output", "id", "ts", "stdout", "stderr"}          that command's output (follows its "shell" item)
 
 Sidechain (subagent) entries, meta entries, thinking and harness-injected text are left out. The reader keeps a
 byte offset and never parses a partial last line: it waits until the line is complete.
@@ -25,6 +27,19 @@ PAGE_BYTES = 500_000  # one older page, loaded when the user scrolls to the top
 _TAG = re.compile(r"^\s*<([a-z][a-z0-9-]*)>")
 _CMD = re.compile(r"<command-name>(.*?)</command-name>.*?(?:<command-args>(.*?)</command-args>)?", re.S)
 SKIP_TAGS = {"local-command-caveat", "local-command-stdout", "local-command-stderr", "system-reminder"}
+SHELL_MAX = 20_000  # chars of a `!` command's stdout / stderr kept
+_CAVEAT = re.compile(r"<local-command-caveat>.*?</local-command-caveat>\s*", re.S)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _block(text: str, tag: str) -> str | None:
+    m = re.search(rf"<{tag}>(.*?)</{tag}>", text, re.S)
+    return m.group(1) if m else None
+
+
+def _shell_text(s: str) -> str:
+    s = _ANSI.sub("", s).strip("\n")
+    return s if len(s) <= SHELL_MAX else s[:SHELL_MAX] + f"\n… ({len(s) - SHELL_MAX} more characters not kept)"
 
 
 def context_window(model: str | None) -> int:
@@ -75,10 +90,24 @@ def _result_text(content) -> str:
 
 def _user_text(text: str, uid: str, ts: str | None) -> dict | None:
     """A user string: a typed message, or a harness insertion shown as an event or left out."""
+    text = _CAVEAT.sub("", text)  # the caveat Claude Code puts before `!` commands is never shown
+    if not text.strip():
+        return None
     m = _TAG.match(text)
     if not m:
         return {"kind": "user", "id": uid, "ts": ts, "text": text}
     tag = m.group(1)
+    if tag == "bash-input":
+        return {"kind": "shell", "id": uid, "ts": ts, "command": (_block(text, "bash-input") or "").strip()}
+    if tag in ("bash-stdout", "bash-stderr"):
+        out, err = _block(text, "bash-stdout"), _block(text, "bash-stderr")
+        return {
+            "kind": "shell_output",
+            "id": uid,
+            "ts": ts,
+            "stdout": _shell_text(out or ""),
+            "stderr": _shell_text(err or ""),
+        }
     if tag in SKIP_TAGS:
         return None
     if tag in ("command-name", "command-message"):

@@ -1,13 +1,15 @@
-// The project view (SPEC "Attention, workers and ledger"): title, five filter tiles, the worker list with its
-// detail, the conversation and ledger, and from 1440 px the workspace queue and recent events. One poll of
-// /api/project/<name> every 5 s feeds it; rows and the dialog wells are keyed, so focus and selection survive it.
+// The project page, three views with one job each (V2-FEEDBACK-1):
+//   Overview     tiles, the worker list with its detail; right column: Needs you (this project), Recent events
+//   Coordinator  the chat, full height; right column: Needs you (this project), Workers (compact; a drawer each)
+//   Ledger       a stream picker and the selected stream's Next, State, Decisions, Facts and Log as panels
+// One poll of /api/project/<name> every 5 s feeds it; every region redraws only when its data changed (ui.region).
 "use strict";
 
-import { api, effortOf, enc, every, fmtDuration, fmtTime, h, icon, menu, modelOf, onLeave, pctOf, region, replaceKeeping, shortModel, toast } from "./ui.js";
-import { current, onOverview, refreshOverview, setNav, setSession, setWatcher, store, switchRows, totalNeeds } from "./shell.js";
+import { api, effortOf, enc, every, fmtDuration, fmtTime, h, icon, menu, modelOf, onLeave, openDialog, pctOf, region, replaceKeeping, shortModel, toast } from "./ui.js";
+import { current, onOverview, refreshOverview, setNav, setSession, setWatcher, store } from "./shell.js";
 import { chatPanel } from "./chat.js";
 import {
-  copyText, dialogScreen, keyButtons, openApproval, openDocs, openItem, openLedger, openTerminal, optionButtons,
+  copyText, dialogScreen, keyButtons, mdNodes, openApproval, openDocs, openInbox, openItem, openTerminal, optionButtons,
   fillScreen, queueItems, screenPre,
 } from "./overlays.js";
 
@@ -71,7 +73,7 @@ export function defaultKey(filter, recs) {
 
 const FILTERS = [["all", "All workers"], ["needs", "Needs you"], ["running", "Running"], ["review", "Ready for review"], ["validated", "Validated"]];
 
-export function pageProject(main, name, view) {
+export function pageProject(main, name, view, streamName) {
   current.set(name);
   main.className = "page project-view";
   let v = null, recs = null, filter = "all";
@@ -84,9 +86,7 @@ export function pageProject(main, name, view) {
   const crumbs = h("p", { class: "context" }, "Projects", h("span", { "aria-hidden": "true" }, " / "), context);
   const writes = h("span", { class: "row" });
   const writesRegion = region(writes, `writes-${name}`);
-  const switchBtn = h("button", { type: "button", class: "btn switch" }, h("span", {}, "Switch project"), icon("down"));
-  menu(switchBtn, () => [switchRows(name), h("div", { class: "branch" }, h("a", { class: "btn plain", href: "#/new" }, icon("plus"), "New project"))], { wide: true, label: "Switch project" });
-  const title = h("header", { class: "page-title" }, h("div", {}, crumbs, h("h1", {}, name)), h("div", { class: "row" }, writes, switchBtn));
+  const title = h("header", { class: "page-title" }, h("div", {}, crumbs, h("h1", {}, name)), h("div", { class: "row" }, writes));
   const compact = h("nav", { class: "panel compact-links", "aria-label": "Project" },
     h("a", { href: `#/p/${enc(name)}` }, "Overview"), h("a", { href: `#/p/${enc(name)}/chat` }, "Coordinator"), h("a", { href: `#/p/${enc(name)}/ledger` }, "Ledger"));
 
@@ -112,36 +112,55 @@ export function pageProject(main, name, view) {
   const detailRegion = region(selection, `detail-${name}`);
   const needsSection = h("section", { id: "needs", "aria-label": "Project activity" }, tiles, h("div", { class: "split" }, list, selection));
 
-  // ---- conversation and ledger
-  const expand = h("a", { class: "btn plain end" });
-  const chat = chatPanel(name, {
-    expandLink: expand,
-    onDialog: () => { const d = v && v.needs.dialogs.find((x) => x.role === "coordinator"); if (d) openApproval(name, d); },
-    onReset: () => {},
-  });
-  const ledgerCount = h("span", { class: "meta end" });
-  const ledgerBody = h("div");
-  const ledgerRegion = region(ledgerBody, `ledger-${name}`);
-  const ledger = h("section", { class: "panel ledger", id: "ledger", tabindex: "-1", "aria-labelledby": `ledger-title-${name}` },
-    h("header", { class: "heading" }, h("h2", { id: `ledger-title-${name}` }, "Ledger"), ledgerCount), ledgerBody);
-  const expanded = new Map(); // stream -> open
-  const convo = h("div", { class: "split conversation-row" }, chat.el, ledger);
+  // ---- the coordinator's chat (made on first visit to the Coordinator view, kept while on this project)
+  let chat = null;
+  function ensureChat() {
+    if (chat) return chat;
+    chat = chatPanel(name, {
+      onDialog: () => { const d = v && v.needs.dialogs.find((x) => x.role === "coordinator"); if (d) openApproval(name, d); },
+      onReset: () => {},
+    });
+    if (v) { chat.setMeta(v.coordinator); chat.setStatus(v.coordinator.status); }
+    return chat;
+  }
+  function tell() { // "Tell the coordinator": its composer, in the Coordinator view
+    const open = document.querySelector("dialog[open]");
+    if (open) open.close();
+    if (lastView === "chat") ensureChat().focusComposer();
+    else location.hash = `#/p/${enc(name)}/chat`;
+  }
 
-  // ---- right column
+  // ---- the Ledger view: a stream picker, then the stream's sections as panels
+  let stream = null; // the selected stream's name
+  const picker = h("nav", { class: "stream-picker", "aria-label": "Streams" });
+  const pickerRegion = region(picker, `streams-${name}`);
+  const ledgerPanels = h("div", { class: "ledger-panels" });
+  const ledgerRegion = region(ledgerPanels, `ledger-${name}`);
+  const ledgerView = h("section", { class: "ledger-view", id: "ledger", tabindex: "-1", "aria-labelledby": `ledger-title-${name}` },
+    h("header", { class: "panel heading ledger-head" }, h("h2", { id: `ledger-title-${name}` }, "Ledger"), picker), ledgerPanels);
+
+  // ---- right column: this project's Needs you, then Recent events (Overview, Ledger) or Workers (Coordinator)
   const queueNum = h("span", { class: "num" }, "–");
   const queueSub = h("span", { class: "meta" });
   const queueRows = h("div", { class: "queue-rows" });
+  const allNeeds = h("button", { type: "button", class: "btn text", onclick: () => openInbox() }, "All projects");
   const eventsList = h("ol", { class: "event-list", tabindex: "0", "aria-label": "Latest project events" });
+  const workerRows = h("div", { class: "worker-rows" });
   const queueRegion = region(queueRows, `queue-${name}`), eventsRegion = region(eventsList, `events-${name}`);
-  const feed = h("aside", { class: "side-feed", "aria-label": "Workspace requests and project events" },
-    h("section", { class: "panel queue", "aria-labelledby": `queue-title-${name}` },
-      h("header", { class: "heading" }, h("div", {}, h("h2", { id: `queue-title-${name}` }, "Needs you"), queueSub), queueNum), queueRows),
-    h("section", { class: "panel events", "aria-label": "Recent project events" },
-      h("header", { class: "heading" }, h("h2", {}, "Recent events"), h("span", { class: "meta" }, name)), eventsList));
+  const workersRegion = region(workerRows, `worker-rows-${name}`);
+  const queuePanel = h("section", { class: "panel queue", "aria-labelledby": `queue-title-${name}` },
+    h("header", { class: "heading" }, h("div", {}, h("h2", { id: `queue-title-${name}` }, "Needs you"), queueSub), queueNum), queueRows,
+    h("footer", { class: "row apart meta" }, h("span", {}, "Every project's items"), allNeeds));
+  const eventsPanel = h("section", { class: "panel events", "aria-label": "Recent project events" },
+    h("header", { class: "heading" }, h("h2", {}, "Recent events"), h("span", { class: "meta" }, name)), eventsList);
+  const workersPanel = h("section", { class: "panel events workers-compact", "aria-labelledby": `workers-title-${name}` },
+    h("header", { class: "heading" }, h("h2", { id: `workers-title-${name}` }, "Workers"), h("span", { class: "meta" }, name)), workerRows);
+  const feed = h("aside", { class: "side-feed", "aria-label": `${name}: needs you and activity` });
+  const viewMain = h("div", { class: "view-main" });
 
   const status = h("p", { class: "page-status", role: "status" }, "Loading the project…");
   const statusRegion = region(status, `status-${name}`);
-  main.replaceChildren(title, status, compact, needsSection, convo, feed);
+  main.replaceChildren(title, status, compact, viewMain, feed);
 
   // ---------------------------------------------------------------- drawing
   function rowFor(r) {
@@ -256,7 +275,7 @@ export function pageProject(main, name, view) {
       st.sent ? h("p", { class: "feedback", role: "status" }, `Option ${st.sent} sent`) : null);
   }
 
-  function detailFor(r) {
+  function detailFor(r, inDrawer = false) {
     const headBits = [], foot = [], menuRows = [];
     let heading, statusLab, body;
     if (!r) {
@@ -264,7 +283,7 @@ export function pageProject(main, name, view) {
       return h("article", { class: "worker-detail panel", id: "worker-detail" }, h("header", { class: "heading" }, h("h2", {}, "Details")), h("div", { class: "body" }, h("p", { class: "empty" }, msg)));
     }
     const term = (pane, label = "Terminal", cls = "btn text") => h("button", { type: "button", class: cls, onclick: () => openTerminal(pane) }, label);
-    const tell = () => h("button", { type: "button", class: "btn", onclick: () => chat.focusComposer() }, "Tell the coordinator");
+    const tellBtn = () => h("button", { type: "button", class: "btn", onclick: tell }, "Tell the coordinator");
     if (r.type === "worker") {
       const w = r.w;
       const [, full, cls] = stateLabel(w);
@@ -289,7 +308,7 @@ export function pageProject(main, name, view) {
       } else {
         wl = well(cls, full, h("p", {}, w.headline || "No report."), cls === "wait" || cls === "bad" ? h("p", { class: "meta" }, "Tell the coordinator what to do in the chat.") : null);
         if (w.pane) foot.push(term(w.pane, "Open terminal", "btn"));
-        foot.push(tell());
+        foot.push(tellBtn());
       }
       if (!r.dialog && !(w.state === "running" && cls === "live") && foot.length === 0) {
         docs.forEach((d, i) => foot.push(h("button", { type: "button", class: i === 0 ? "btn primary" : "btn", onclick: () => openDocs(name, w.task, docs, d.key, w.pane) }, d.label)));
@@ -331,57 +350,117 @@ export function pageProject(main, name, view) {
         foot.push(...optionButtons(st, true), h("button", { type: "button", class: "btn text", onclick: () => openApproval(name, r.dialog) }, "Dialog & keys"));
       } else {
         if (t.pane) foot.push(term(t.pane, "Open terminal", "btn"));
-        foot.push(tell());
+        foot.push(tellBtn());
       }
     }
-    headBits.push(h("h2", {}, heading), h("span", { class: `status ${statusLab[1]}` }, statusLab[0]));
+    headBits.push(inDrawer ? null : h("h2", {}, heading), h("span", { class: `status ${statusLab[1]}` }, statusLab[0]));
     if (menuRows.length) {
       const more = h("button", { type: "button", class: "btn icon", "aria-label": `Actions for ${heading}` }, icon("more"));
       menu(more, () => [h("div", { class: "label" }, "Worker actions"), ...menuRows.map((f) => f())], { label: "Worker actions" });
       headBits.push(more);
     }
-    return h("article", { class: "worker-detail panel", id: "worker-detail", "aria-label": `${heading} details` },
+    return h("article", { class: "worker-detail" + (inDrawer ? "" : " panel"), id: inDrawer ? null : "worker-detail", "aria-label": `${heading} details` },
       h("header", { class: "heading" }, headBits), h("div", { class: "body" }, body),
       foot.length ? h("footer", {}, foot) : null);
   }
 
   // The detail redraws when what it shows changes; the worker's run time ticks on every poll and is written into
   // its text in place, so a poll does not rebuild the panel (focus, scroll and menus stay).
-  function drawDetail() {
-    const r = selected();
+  function paintDetail(reg, root, r, inDrawer) {
     const st = r && r.dialog ? dialogs.get(r.dialog.pane) : null;
     // run time, context and the dialog's screen change on every poll: kept out of the signature, written in place
     const stable = r && r.w ? { ...r, w: { ...r.w, runtime_s: null, ctx: r.w.ctx && r.w.ctx !== "-" ? "set" : r.w.ctx } } : r;
     const coord = r && r.type === "coord" ? { ...v.coordinator, context_pct: null, ctx: null, runtime_s: null } : null;
-    detailRegion.render(JSON.stringify([filter, stable, st ? [!!st.lines, st.options, st.error, st.sent] : null, coord]),
-      () => [detailFor(r)]);
+    reg.render(JSON.stringify([inDrawer ? "" : filter, stable, st ? [!!st.lines, st.options, st.error, st.sent] : null, coord]),
+      () => [detailFor(r, inDrawer)]);
     const w = r && r.w;
-    const elapsed = selection.querySelector(".elapsed");
+    const elapsed = root.querySelector(".elapsed");
     if (elapsed && w) elapsed.textContent = `${fmtDuration(w.runtime_s)} elapsed`;
     const cp = v.coordinator.context_pct;
     const ctx = w ? w.ctx : coord && cp !== null && cp !== undefined ? `${cp}%` : null;
-    const val = selection.querySelector(".ctx-value"), bar = selection.querySelector(".usage .meter > span");
+    const val = root.querySelector(".ctx-value"), bar = root.querySelector(".usage .meter > span");
     if (val && ctx) val.textContent = ctx;
     if (bar && pctOf(ctx) !== null) bar.style.width = `${pctOf(ctx)}%`;
-    const pre = selection.querySelector(".approval pre");
+    const pre = root.querySelector(".approval pre");
     if (pre && st) fillScreen(pre, st);
   }
+  function drawDetail() {
+    paintDetail(detailRegion, selection, selected(), false);
+    if (drawer) {
+      const r = recs.all.find((x) => x.key === drawer.key);
+      if (r) paintDetail(drawer.region, drawer.dlg.body, r, true);
+    }
+  }
 
-  function drawLedger() {
-    const streams = v.streams.slice(0, 4);
-    ledgerCount.textContent = v.streams.length ? `${v.streams.length} stream${v.streams.length === 1 ? "" : "s"}` : "";
-    ledgerRegion.render(JSON.stringify(streams), () => !streams.length ? [h("p", { class: "empty" }, "No streams yet.")] : streams.map((s, i) => {
-      const open = expanded.has(s.name) ? expanded.get(s.name) : (streams.length <= 2 || i === 0);
-      const d = h("details", { class: "stream", open, "data-key": s.name },
-        h("summary", {}, icon("right"), h("b", {}, s.name)),
-        h("div", {}, s.state ? h("p", {}, s.state) : null,
-          s.next ? h("p", {}, h("b", {}, "Next"), " · ", s.next) : null,
-          s.decision ? h("p", {}, h("b", {}, "Decision"), " · ", s.decision) : null,
-          !s.state && !s.next ? h("p", { class: "meta" }, "No state or next steps recorded.") : null,
-          h("button", { type: "button", class: "btn text", "aria-label": `Open ${s.name} ledger`, onclick: () => openLedger(name, s.name) }, "Open ledger")));
-      d.addEventListener("toggle", () => expanded.set(s.name, d.open));
-      return d;
+  // ---- a worker's detail in a drawer (from the Coordinator view's Workers list), kept current by the poll
+  let drawer = null;
+  function openWorker(key) {
+    const r = recs && recs.all.find((x) => x.key === key);
+    if (!r) return;
+    const dlg = openDialog({ kind: "drawer", title: r.w.task, label: `${name} / Workers`, body: [] });
+    drawer = { key, dlg, region: region(dlg.body, `drawer-${name}`) };
+    dlg.el.addEventListener("close", () => { drawer = null; });
+    paintDetail(drawer.region, dlg.body, r, true);
+  }
+
+  function drawWorkers() {
+    const rows = recs.all;
+    const sig = rows.map((r) => { const w = r.w; return [r.key, w.task, stateLabel(w), shortModel(w.model), pctOf(w.ctx)]; });
+    workersRegion.render(JSON.stringify(sig), () => !rows.length ? [h("p", { class: "empty" }, "No active workers.")] : rows.map((r) => {
+      const w = r.w, lab = stateLabel(w), pct = pctOf(w.ctx);
+      return h("button", { type: "button", class: "worker-row", "data-key": r.key, onclick: () => openWorker(r.key) },
+        h("span", { class: "summary" },
+          h("span", { class: "top" }, h("span", { class: "mono" }, w.task), h("span", { class: `status ${lab[2]}` }, lab[0])),
+          h("span", { class: "meta" }, [shortModel(w.model) || "model ?", pct === null ? null : `${pct}% context`].filter(Boolean).join(" · "))),
+        icon("right"));
     }));
+  }
+
+  // The Ledger view: the stream picker from the project poll, the selected stream's text from coord stream show.
+  let ledgerText = null, ledgerError = null, ledgerFor = null;
+  async function loadLedger() {
+    if (!stream) return;
+    const want = stream;
+    try { ledgerText = await api(`/api/project/${enc(name)}/stream/${enc(want)}`); ledgerError = null; }
+    catch (e) { ledgerError = e.message; }
+    if (want !== stream) return;
+    ledgerFor = want;
+    drawLedger();
+  }
+  function drawLedger() {
+    if (!v) return;
+    const names = v.streams.map((x) => x.name);
+    if (!stream || !names.includes(stream)) stream = wantedStream && names.includes(wantedStream) ? wantedStream : names[0] || null;
+    pickerRegion.render(JSON.stringify([names, stream]), () => names.map((n) =>
+      h("a", { class: "btn plain", href: `#/p/${enc(name)}/ledger/${enc(n)}`, "aria-current": n === stream ? "page" : null, "data-key": n }, n)));
+    if (!stream) { ledgerRegion.render("none", () => [h("p", { class: "panel empty" }, "No streams yet.")]); return; }
+    if (ledgerFor !== stream) { ledgerRegion.render(`loading:${stream}`, () => [h("p", { class: "panel empty", role: "status" }, "Loading the ledger…")]); return; }
+    ledgerRegion.render(JSON.stringify([stream, ledgerText, ledgerError]), () => ledgerError && ledgerText === null
+      ? [h("p", { class: "panel empty error" }, `Could not load the ledger: ${ledgerError}`)]
+      : ledgerSections(window.CoordLedger.parse(String(ledgerText || ""))));
+  }
+  function ledgerSections(d) {
+    const panel = (cls, title, ...kids) => h("section", { class: `panel ledger-part ${cls}`, "aria-label": title, "data-key": cls },
+      h("header", { class: "heading" }, h("h3", {}, title)), h("div", { class: "body" }, kids));
+    const none = h("p", { class: "meta" }, "Nothing recorded.");
+    const text = (t) => (t ? mdNodes(t) : none.cloneNode(true));
+    const list = (items, f) => (items.length ? h("ul", { class: "entries" }, items.map((x) => h("li", {}, f(x)))) : none.cloneNode(true));
+    const inline = (t) => mdNodes(t);
+    const sourced = (f) => [inline(f.text), f.source ? h("span", { class: "source" }, `Source: ${f.source}`) : null];
+    const LOG_SHOWN = 15;
+    const logList = list(d.log.slice(0, LOG_SHOWN), inline);
+    const more = d.log.length > LOG_SHOWN ? h("button", { type: "button", class: "btn text" }, `Show ${d.log.length - LOG_SHOWN} older`) : null;
+    if (more) more.onclick = () => { logList.append(...d.log.slice(LOG_SHOWN).map((x) => h("li", {}, inline(x)))); more.remove(); };
+    return [
+      panel("next", "Next", text(d.next)),
+      panel("state", "State", text(d.state)),
+      panel("decisions", "Decisions", list(d.decisions, sourced)),
+      panel("facts", "Facts", list(d.facts, sourced)),
+      h("details", { class: "panel ledger-part ledger-log", open: true, "data-key": "log" },
+        h("summary", { class: "heading" }, icon("right"), h("h3", {}, "Log"), h("span", { class: "meta" }, d.log.length ? `${d.log.length} entr${d.log.length === 1 ? "y" : "ies"}, newest first` : "")),
+        h("div", { class: "body" }, logList, more)),
+      ...d.other.map((o) => panel(`other-${o.key}`, o.title, text(o.text))),
+    ];
   }
 
   function drawEvents() {
@@ -397,19 +476,20 @@ export function pageProject(main, name, view) {
   }
 
   function drawQueue() {
-    const items = queueItems(store.data);
-    const total = totalNeeds(store.data);
-    const projects = new Set(items.map((q) => q.project));
+    const items = queueItems(store.data, name);
+    const total = items.length;
+    const everywhere = queueItems(store.data).length;
     queueNum.textContent = store.data ? String(total) : "–";
     queueNum.classList.toggle("zero", !total);
-    queueSub.textContent = store.data ? (total ? `Across ${projects.size} project${projects.size === 1 ? "" : "s"}` : "All clear") : "Loading…";
+    queueSub.textContent = store.data ? (total ? `In ${name}` : "All clear here") : "Loading…";
+    allNeeds.textContent = store.data ? `All projects (${everywhere})` : "All projects";
     queueRegion.render(JSON.stringify([store.error, !!store.data, items]), () => {
       const rows = [];
       if (store.error) rows.push(h("p", { class: "empty" }, `Refresh failed: ${store.error} `, h("button", { type: "button", class: "btn text", onclick: refreshOverview }, "Retry")));
-      if (store.data && !items.length) rows.push(h("p", { class: "empty" }, "Nothing needs you in any project."));
+      if (store.data && !items.length) rows.push(h("p", { class: "empty" }, `Nothing needs you in ${name}.`));
       for (const q of items) {
         rows.push(h("button", { type: "button", class: "queue-row", "data-key": q.key, onclick: () => openItem(q) },
-          h("span", { class: "summary" }, h("span", { class: "meta" }, h("span", {}, q.project), h("span", { class: `kind ${q.cls}` }, q.label)), h("b", {}, q.title)),
+          h("span", { class: "summary" }, h("span", { class: "meta" }, h("span", { class: `kind ${q.cls}` }, q.label)), h("b", {}, q.title)),
           icon("right")));
       }
       return rows;
@@ -427,28 +507,43 @@ export function pageProject(main, name, view) {
     for (const [key] of FILTERS) tileNums[key].textContent = String(key === "needs" ? v.needs.count : recs[key].length);
     drawList();
     drawDetail();
+    drawWorkers();
   }
 
   // ---------------------------------------------------------------- view switching (overview / chat / ledger)
-  let lastView = null;
-  function setView(next) {
-    const wasChat = lastView === "chat";
-    lastView = next || "overview";
-    main.classList.toggle("chat-open", lastView === "chat");
-    expand.replaceChildren(...(lastView === "chat" ? [icon("left"), "Overview"] : ["Expand chat", icon("expand")]));
-    expand.href = lastView === "chat" ? `#/p/${enc(name)}` : `#/p/${enc(name)}/chat`;
+  // Each view mounts only its own parts; they keep their state (and regions their signatures) while unmounted.
+  let lastView = null, wantedStream = null;
+  function setView(next, streamName) {
+    const prev = lastView;
+    lastView = ["chat", "ledger"].includes(next) ? next : "overview";
+    main.dataset.view = lastView;
+    if (lastView === "ledger" && streamName && streamName !== stream) { wantedStream = streamName; stream = null; }
     for (const a of compact.querySelectorAll("a")) a.toggleAttribute("aria-current", false);
-    compact.querySelectorAll("a")[{ overview: 0, chat: 1, ledger: 2 }[lastView] || 0].setAttribute("aria-current", "page");
+    compact.querySelectorAll("a")[{ overview: 0, chat: 1, ledger: 2 }[lastView]].setAttribute("aria-current", "page");
     setNav(name, lastView, "project");
     if (v) setSession(v.coordinator);
+    if (prev !== lastView || lastView === "ledger") {
+      if (lastView === "chat") {
+        viewMain.replaceChildren(ensureChat().el);
+        feed.replaceChildren(queuePanel, workersPanel);
+      } else if (lastView === "ledger") {
+        viewMain.replaceChildren(ledgerView);
+        feed.replaceChildren(queuePanel, eventsPanel);
+        drawLedger();
+        loadLedger();
+      } else {
+        viewMain.replaceChildren(needsSection);
+        feed.replaceChildren(queuePanel, eventsPanel);
+      }
+    }
+    if (prev === lastView) return;
     requestAnimationFrame(() => {
-      chat.refit();
-      if (lastView === "chat") { chat.el.scrollIntoView({ block: "start" }); chat.focusComposer(); }
-      else if (lastView === "ledger") { ledger.scrollIntoView({ block: "start" }); ledger.focus({ preventScroll: true }); }
-      else if (wasChat) { expand.focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
+      if (lastView === "chat") { chat.refit(); chat.focusComposer(); }
+      else if (lastView === "ledger") ledgerView.focus({ preventScroll: true });
+      if (prev) window.scrollTo({ top: 0 });
     });
   }
-  setView(view);
+  setView(view, streamName);
 
   // ---------------------------------------------------------------- polling
   const refresh = every(5000, async () => {
@@ -467,20 +562,19 @@ export function pageProject(main, name, view) {
     v = next;
     drawHeader();
     const c = v.coordinator;
-    chat.setMeta(c);
-    chat.setStatus(c.status);
+    if (chat) { chat.setMeta(c); chat.setStatus(c.status); }
     setSession(c);
     setWatcher(v.watcher);
     for (const d of v.needs.dialogs) { const st = dialogs.get(d.pane); if (st) st.refresh(); }
     for (const pane of [...dialogs.keys()]) if (!v.needs.dialogs.some((d) => d.pane === pane)) dialogs.delete(pane);
     draw();
-    drawLedger();
     drawEvents();
+    if (lastView === "ledger") { drawLedger(); loadLedger(); }
   });
   const off = onOverview(drawQueue);
   drawQueue();
-  onLeave(() => { off(); chat.close(); });
-  return { key: `p:${name}`, update: (parts) => setView(parts[2]) };
+  onLeave(() => { off(); if (chat) chat.close(); });
+  return { key: `p:${name}`, update: (parts) => setView(parts[2], parts[3]) };
 }
 
 export { keyButtons, shortModel };

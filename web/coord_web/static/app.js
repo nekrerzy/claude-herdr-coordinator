@@ -30,7 +30,7 @@ function route() {
   else if (parts[0] === "repos") page = pageRepos(main, parts[1]);
   else if (parts[0] === "terminals") page = pageTerminals(main);
   else if (parts[0] === "term" && parts[1]) page = pageTerminals(main, parts.slice(1).join("/"));
-  else if (parts[0] === "p" && parts[1]) page = pageProject(main, parts[1], parts[2]);
+  else if (parts[0] === "p" && parts[1]) page = pageProject(main, parts[1], parts[2], parts[3]);
   else pageHome();
 }
 

@@ -1,4 +1,5 @@
-// Poll-driven regions keep focus, scroll and overlay openers: node polls.mjs <chrome> <loginUrl> <profileDir>
+// Poll-driven regions keep focus, scroll and overlay openers; the project views' composition; the chat's turns and
+// `!` commands: node polls.mjs <chrome> <loginUrl> <profileDir>
 // Drives headless Chromium over the DevTools protocol (Node's built-in WebSocket) on the demo server. The page's
 // timers of 2.5 s or more run ten times faster, so "two polls" pass in about a second. Prints one JSON object:
 // each check's measurements, plus console errors.
@@ -90,7 +91,21 @@ try {
   await region("detail", null, "#worker-detail footer .btn.text", "#worker-detail .body", 40);
   await region("queue", null, ".queue-rows .queue-row");
   await region("events", null, ".event-list", ".event-list", 60);
-  await region("ledger", null, ".stream summary");
+  await region("ledger", "#/p/payments-api/ledger/export-migration", ".ledger-log > summary");
+  await region("stream-picker", null, ".stream-picker a[aria-current]");
+  await region("worker-rows", "#/p/payments-api/chat", ".worker-rows .worker-row:last-child");
+  await region("queue-chat", null, ".queue-rows .queue-row");
+
+  // a worker's drawer from the Coordinator view: kept current, and closing it returns focus to its row
+  await ev(mark(".worker-rows .worker-row:first-child"));
+  await ev(`() => { window.__t.el.click(); return 1; }`);
+  await sleep(POLLS);
+  results["drawer"] = await ev(`() => { const d = document.querySelector("dialog.drawer[open]");
+    return { open: !!d, detail: !!(d && d.querySelector(".worker-detail .approval")), title: d && d.querySelector("h2").textContent }; }`);
+  await ev(`() => { document.querySelector("dialog[open]").close(); return 1; }`);
+  await sleep(100);
+  results["opener-drawer"] = await ev(check);
+  await go("#/p/payments-api");
 
   // 2. openers: a dialog opened from the detail and from the queue returns focus to its opener after polls
   for (const [name, sel] of [["opener-detail", "#worker-detail footer .btn.text"], ["opener-queue", ".queue-rows .queue-row"]]) {
@@ -135,6 +150,65 @@ try {
   await key("Enter", 13, "\r");
   await sleep(150);
   results["filter-enter"] = await ev(`() => ({ open: !!document.querySelector(".menu:popover-open"), focused: document.activeElement.textContent.trim() })`);
+
+  // 7. each view has one job: what it mounts, and the right column's panels
+  const compose = `() => ({
+    view: document.querySelector("main").dataset.view,
+    chat: !!document.querySelector("main .panel.chat"), workers: !!document.querySelector("main #needs"),
+    ledger: !!document.querySelector("main .ledger-view"),
+    feed: [...document.querySelectorAll(".side-feed > .panel h2")].map((x) => x.textContent),
+    switchProject: [...document.querySelectorAll("main button, main a")].some((b) => /switch project/i.test(b.textContent)),
+  })`;
+  for (const [name, hash] of [["overview", "#/p/payments-api"], ["coordinator", "#/p/payments-api/chat"], ["ledger", "#/p/payments-api/ledger"]]) {
+    await go(hash);
+    await until(`() => document.querySelector(".queue-rows .queue-row, .queue-rows .empty")`);
+    results[`view-${name}`] = await ev(compose);
+  }
+  await go("#/p/payments-api/ledger/export-migration");
+  await until(`() => document.querySelector(".ledger-part")`);
+  results["ledger-parts"] = await ev(`() => ({
+    parts: [...document.querySelectorAll(".ledger-panels > .ledger-part")].map((x) => x.dataset.key),
+    firstLog: document.querySelector(".ledger-log li").textContent.trim(),
+    logShown: document.querySelectorAll(".ledger-log li").length,
+    older: (document.querySelector(".ledger-log .btn.text") || {}).textContent || null,
+    sources: [...document.querySelectorAll(".ledger-part .source")].map((x) => x.textContent),
+  })`);
+
+  // 8. Needs you shows this project's items only; every project's items stay one click away
+  for (const project of ["payments-api", "reporting"]) {
+    await go(`#/p/${project}`);
+    await until(`() => document.querySelector(".queue-rows .queue-row, .queue-rows .empty")`);
+    results[`queue-${project}`] = await ev(`() => ({
+      keys: [...document.querySelectorAll(".queue-rows .queue-row")].map((x) => x.dataset.key),
+      num: document.querySelector(".queue .heading .num").textContent,
+      all: document.querySelector(".queue footer .btn").textContent,
+    })`);
+  }
+
+  // 9. the chat: speaker turns, a "You ran" turn for a ! command, its output shown as text, no caveat text
+  await go("#/p/payments-api/chat");
+  await until(`() => document.querySelector(".turn.ran .shell details")`);
+  results["turns"] = await ev(`() => ({
+    speakers: [...document.querySelectorAll(".thread > .turn")].map((t) => t.dataset.speaker + ":" + t.querySelector(".turn-head b").textContent),
+    headsWithTime: [...document.querySelectorAll(".thread > .turn")].every((t) => !!t.querySelector(".turn-head time")),
+    toolsInCoordinator: [...document.querySelectorAll(".tool-row")].every((r) => r.closest(".turn.coordinator")),
+    caveat: /caveat|DO NOT respond|bash-input|bash-stdout/i.test(document.querySelector(".thread").textContent),
+  })`);
+  results["shell"] = await ev(`() => {
+    const sh = document.querySelector(".turn.ran .shell");
+    const out = sh.querySelector("details.shell-out:not(.err)");
+    const closed = !out.open;
+    out.querySelector("summary").click();
+    const pre = out.querySelector("pre");
+    const shown = pre.textContent.split("\\n").length;
+    const more = out.querySelector(".btn.text");
+    const label = more && more.textContent;
+    if (more) more.click();
+    return { cmd: sh.querySelector(".cmd").textContent, closed, shown, label, all: pre.textContent.split("\\n").length,
+      literal: pre.textContent.includes("<script>window.__pwned=1</script>") && pre.textContent.includes("<b>not bold</b>"),
+      elements: sh.querySelectorAll("script, b").length, ran: window.__pwned === 1,
+      errors: (sh.querySelector("details.shell-out.err pre") || {}).textContent };
+  }`);
 } catch (e) {
   results.error = String(e && e.stack || e);
 }

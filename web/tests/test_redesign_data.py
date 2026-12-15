@@ -162,5 +162,5 @@ def test_project_status_line_has_a_full_width_row_at_every_width():
     wide = layout[layout.index("@media (min-width:1440px) {") :]
     wide = wide[: wide.index("\n}")]
     assert ".project-view>.page-status {grid-row:2}" in wide
-    for part in ("#needs {grid-row:3}", ".conversation-row {grid-row:4}", ".side-feed {grid-row:3/5}"):
+    for part in (".view-main {grid-row:3}", ".side-feed {grid-row:3}"):
         assert part in wide

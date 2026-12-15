@@ -26,13 +26,19 @@ column; from 1440 px a right column. Below 1150 px the rail moves into a menu, b
 - **Rail**: Needs you (all projects; opens the grouped inbox), Overview / Coordinator / Ledger of the project in
   view, every project under `<root>/projects/` with Need / Run / Ready counts ("Idle" when its coordinator is not
   running and nothing is open), New project, Repos, Terminals, and the coordinator's state, model and context.
-- **Project** (`#/p/<name>`): five tiles that filter the worker list (All, Needs you, Running, Ready for review,
-  Validated); the list with the selected worker's detail (a pending approval with its screen and option buttons, the
-  review verdict, the latest report, todos with Copy command and Mark done; Review / Result / Diff open a drawer);
-  the coordinator's chat, drawn live from its Claude Code transcript as a document (Markdown, code blocks with Copy,
-  sticks to the bottom, older pages on scroll-up; `#/p/<name>/chat` expands it); and the ledger streams with their
-  state, next step and latest decision. From 1440 px the right column shows the requests queue across all projects
-  and the project's recent events (from its `events.jsonl`).
+- **Project**: three views with one job each. From 1440 px a right column shows this project's Needs you (dialogs,
+  blocked, failed, todos; "All projects" opens the inbox of every project) and, under it, the view's companion panel.
+  - *Overview* (`#/p/<name>`): five tiles that filter the worker list (All, Needs you, Running, Ready for review,
+    Validated); the list with the selected worker's detail (a pending approval with its screen and option buttons,
+    the review verdict, the latest report, todos with Copy command and Mark done; Review / Result / Diff open a
+    drawer). Right column: Recent events (from the project's `events.jsonl`).
+  - *Coordinator* (`#/p/<name>/chat`): the coordinator's chat, full height, drawn live from its Claude Code
+    transcript. Each turn has a header (You, Coordinator, or You ran for a `!` command, and the time); consecutive
+    messages of one speaker share it; tool calls stay collapsed in the coordinator's turn; a `!` command shows its
+    output collapsed (first 40 lines, then Show all), and Claude Code's caveat text is never shown. Right column:
+    the project's Workers (task, state, model, context); one opens its detail in a drawer.
+  - *Ledger* (`#/p/<name>/ledger[/<stream>]`): a stream picker, then the stream's Next, State, Decisions, Facts
+    (with their sources) and Log (newest first, collapsible) as panels.
 - **Terminals** (`#/terminals`, `#/term/<pane>`): any coordinator or active worker pane in xterm.js, with input.
   Streams `herdr terminal session observe` (unwrapped from its JSON/base64 lines) and falls back to polling
   `pane.read`.

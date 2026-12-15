@@ -57,7 +57,52 @@
     return oldTop + (newHeight - oldHeight);
   }
 
-  const api = { ChatLog, atBottom, anchoredTop, STICK_PX };
+  // Who a chat item belongs to. "you": a typed message; "coordinator": its replies and tool calls; "ran": a command
+  // the user ran with `!`; "event": a separator (slash command, compaction, notification) that ends the turn;
+  // null: an attachment (a tool result, a command's output) that joins the call it belongs to.
+  function speakerOf(it) {
+    switch (it && it.kind) {
+      case "user": return "you";
+      case "assistant": case "tool": return "coordinator";
+      case "shell": return "ran";
+      case "event": return "event";
+      default: return null;
+    }
+  }
+
+  // Split items into turns: consecutive items of one speaker share a turn (one header). `open` is the speaker of
+  // the turn on screen that these items follow; a first turn of that speaker continues it (no new header).
+  // Returns [{speaker, ts, items, continues}].
+  function groupTurns(items, open = null) {
+    const out = [];
+    let cur = null;
+    for (const it of items) {
+      const who = speakerOf(it);
+      if (who === null) { // attachments go with the turn they follow
+        if (!cur) { cur = { speaker: open, ts: it.ts, items: [], continues: true }; out.push(cur); }
+        cur.items.push(it);
+        continue;
+      }
+      const prev = cur ? cur.speaker : open;
+      if (who !== "event" && who === prev) {
+        if (!cur) { cur = { speaker: who, ts: it.ts, items: [], continues: true }; out.push(cur); }
+        cur.items.push(it);
+        continue;
+      }
+      cur = { speaker: who, ts: it.ts, items: [it], continues: false };
+      out.push(cur);
+      if (who === "event") { cur = null; open = null; }
+    }
+    return out;
+  }
+
+  // A command's output for display: the first `max` lines, and whether there is more.
+  function clipLines(text, max = 40) {
+    const lines = String(text || "").split("\n");
+    return { text: lines.slice(0, max).join("\n"), total: lines.length, more: lines.length > max };
+  }
+
+  const api = { ChatLog, atBottom, anchoredTop, STICK_PX, speakerOf, groupTurns, clipLines };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CoordChat = api;
 })(typeof window !== "undefined" ? window : globalThis);

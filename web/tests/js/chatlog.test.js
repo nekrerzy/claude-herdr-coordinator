@@ -2,7 +2,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { ChatLog, atBottom, anchoredTop } = require("../../coord_web/static/chatlog.js");
+const { ChatLog, atBottom, anchoredTop, groupTurns, clipLines } = require("../../coord_web/static/chatlog.js");
 
 test("fresh() passes each item once, in order, across polls and older pages", () => {
   const log = new ChatLog();
@@ -51,4 +51,41 @@ test("atBottom(): within the slack counts as the bottom", () => {
 test("anchoredTop(): content added above keeps the same message in view", () => {
   assert.equal(anchoredTop(40, 1000, 1600), 640);
   assert.equal(anchoredTop(0, 1000, 1000), 0);
+});
+
+const shape = (turns) => turns.map((t) => [t.speaker, t.continues, t.items.map((i) => i.id).join(",")]);
+
+test("groupTurns() puts consecutive items of one speaker under one header", () => {
+  const items = [
+    { id: "u1", kind: "user" }, { id: "u2", kind: "user" },
+    { id: "a1", kind: "assistant" }, { id: "t1", kind: "tool" }, { id: "r1", kind: "result" }, { id: "a2", kind: "assistant" },
+    { id: "s1", kind: "shell" }, { id: "o1", kind: "shell_output" }, { id: "s2", kind: "shell" }, { id: "o2", kind: "shell_output" },
+    { id: "a3", kind: "assistant" },
+  ];
+  assert.deepEqual(shape(groupTurns(items)), [
+    ["you", false, "u1,u2"],
+    ["coordinator", false, "a1,t1,r1,a2"], // tool calls and results stay in the coordinator's turn
+    ["ran", false, "s1,o1,s2,o2"],
+    ["coordinator", false, "a3"],
+  ]);
+});
+
+test("groupTurns() continues the turn on screen and events end a turn", () => {
+  const items = [{ id: "a1", kind: "assistant" }, { id: "e1", kind: "event" }, { id: "a2", kind: "assistant" }, { id: "e2", kind: "event" }, { id: "e3", kind: "event" }];
+  assert.deepEqual(shape(groupTurns(items, "coordinator")), [
+    ["coordinator", true, "a1"], ["event", false, "e1"], ["coordinator", false, "a2"], ["event", false, "e2"], ["event", false, "e3"],
+  ]);
+  assert.deepEqual(shape(groupTurns([{ id: "u", kind: "user" }], "coordinator")), [["you", false, "u"]]);
+  // a result arriving in the next batch joins the open turn
+  assert.deepEqual(shape(groupTurns([{ id: "r", kind: "result" }, { id: "a", kind: "assistant" }], "coordinator")), [["coordinator", true, "r,a"]]);
+  assert.deepEqual(groupTurns([]), []);
+});
+
+test("clipLines() keeps the first lines and says how many there are", () => {
+  const text = Array.from({ length: 45 }, (_, i) => `line ${i}`).join("\n");
+  const c = clipLines(text);
+  assert.equal(c.total, 45);
+  assert.equal(c.more, true);
+  assert.equal(c.text.split("\n").length, 40);
+  assert.deepEqual(clipLines("one"), { text: "one", total: 1, more: false });
 });

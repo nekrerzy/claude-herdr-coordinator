@@ -1,5 +1,6 @@
-// The coordinator conversation: one chronological, labelled log drawn live from the transcript (SSE), with older
-// pages loaded on scroll-up, tool calls as disclosures, and the composer. The list only grows: live items are
+// The coordinator conversation: one chronological log of turns drawn live from the transcript (SSE). Each turn has a
+// header (You / Coordinator / You ran, and the time); consecutive items of one speaker share it. Older pages load on
+// scroll-up, tool calls are disclosures inside the coordinator's turn, `!` commands show their output collapsed. The list only grows: live items are
 // appended, older pages are put on top with the view anchored, nothing is re-rendered on refresh.
 "use strict";
 
@@ -57,12 +58,20 @@ export function chatPanel(name, hooks = {}) {
         h("div", { class: "entry" }, h("label", { class: "sr", for: taId }, "Message the coordinator"), ta, clear, send),
         h("div", { class: "row meta apart under" }, status, hint))));
   const tools = new Map(); // tool_use_id -> {item, el, body, result, rendered}
-  const tail = { run: null }; // the tool row new tool calls join at the bottom
+  const tail = { turn: null, run: null, shell: null }; // the bottom of the list, where live items join
   let stuck = true, unseen = 0, loadingOlder = false, olderError = null, coordStatus = null, sending = false;
 
   // ---- building
-  function addTool(it, state, target) {
-    if (!state.run) { state.run = h("div", { class: "tool-row" }); target.append(state.run); }
+  const WHO = { you: "You", coordinator: "Coordinator", ran: "You ran" };
+  function turnEl(speaker, ts) {
+    const t = fmtTime(ts);
+    const body = h("div", { class: "turn-body" });
+    const el = h("section", { class: `turn ${speaker}`, "data-speaker": speaker, "aria-label": WHO[speaker] },
+      h("header", { class: "turn-head" }, h("b", {}, WHO[speaker]), t ? h("time", { datetime: ts }, t) : null), body);
+    return { el, body, speaker };
+  }
+  function addTool(it, state) {
+    if (!state.run) { state.run = h("div", { class: "tool-row" }); state.turn.body.append(state.run); }
     const body = h("div", { class: "tool-body" });
     const details = h("details", { class: "tool" },
       h("summary", { title: it.summary || it.name }, icon("right"), h("span", {}, `${it.name}${it.summary ? " · " + it.summary : ""}`)), body);
@@ -81,23 +90,67 @@ export function chatPanel(name, hooks = {}) {
     if (r.error) rec.el.classList.add("err");
     if (rec.rendered) rec.body.replaceChildren(...toolBody(rec)); // update in place
   }
+  // A `!` command: the command as a code line; its output (stdout, stderr) collapsed beneath, first lines only.
+  function addShell(it, state) {
+    const box = h("div", { class: "shell" }, h("pre", { class: "cmd" }, h("span", { class: "prompt", "aria-hidden": "true" }, "$ "), it.command));
+    state.turn.body.append(box);
+    state.shell = box;
+  }
+  function outBlock(label, text, cls) {
+    const c = C.clipLines(text);
+    const pre = h("pre", { class: `out ${cls}`, tabindex: "0" }, c.text);
+    const kids = [pre];
+    if (c.more) {
+      const all = h("button", { type: "button", class: "btn text" }, `Show all ${c.total} lines`);
+      all.onclick = () => { pre.textContent = text; all.remove(); };
+      kids.push(all);
+    }
+    return h("details", { class: `tool shell-out ${cls}` },
+      h("summary", {}, icon("right"), h("span", {}, `${label} · ${c.total} line${c.total === 1 ? "" : "s"}`)), h("div", { class: "tool-body" }, kids));
+  }
+  function addShellOutput(it, state) {
+    const box = state.shell;
+    if (!box) return; // its command is on a page not loaded
+    state.shell = null;
+    if (!it.stdout && !it.stderr) { box.append(h("p", { class: "meta" }, "No output.")); return; }
+    if (it.stdout) box.append(outBlock("Output", it.stdout, ""));
+    if (it.stderr) box.append(outBlock("Errors", it.stderr, "err"));
+  }
+  // state: {turn, run, shell} of the bottom of `target`. Returns how many visible items were added.
   function render(items, state, target) {
     let shown = 0;
-    for (const it of items) {
-      if (it.kind === "tool") { addTool(it, state, target); continue; }
-      if (it.kind === "result") {
-        const rec = tools.get(it.tool_use_id);
-        if (log.park(it, !!rec)) attachResult(rec, it);
+    for (const seg of C.groupTurns(items, state.turn ? state.turn.speaker : null)) {
+      if (seg.speaker === "event") {
+        const it = seg.items[0], t = fmtTime(it.ts);
+        target.append(h("div", { class: "event" }, h("span", {}, it.text, t ? ` · ${t}` : "")));
+        state.turn = null; state.run = null; state.shell = null;
+        shown++;
         continue;
       }
-      state.run = null;
-      if (it.kind === "user") target.append(h("div", { class: "question" }, h("b", {}, "You"), h("div", { class: "md" }, md(it.text, true))));
-      else if (it.kind === "assistant") target.append(h("article", { class: "reply", "aria-label": "Coordinator reply" }, h("div", { class: "md" }, md(it.text, false))));
-      else if (it.kind === "event") {
-        const t = fmtTime(it.ts);
-        target.append(h("div", { class: "event" }, h("span", {}, it.text, t ? ` · ${t}` : "")));
-      } else continue;
-      shown++;
+      if (!seg.continues || !state.turn) {
+        if (!seg.speaker) { // attachments with no turn on screen
+          for (const it of seg.items) if (it.kind === "result") { const rec = tools.get(it.tool_use_id); if (log.park(it, !!rec)) attachResult(rec, it); }
+          continue;
+        }
+        state.turn = turnEl(seg.speaker, seg.ts);
+        state.run = null; state.shell = null;
+        target.append(state.turn.el);
+      }
+      for (const it of seg.items) {
+        if (it.kind === "tool") { addTool(it, state); continue; }
+        if (it.kind === "result") {
+          const rec = tools.get(it.tool_use_id);
+          if (log.park(it, !!rec)) attachResult(rec, it);
+          continue;
+        }
+        if (it.kind === "shell_output") { addShellOutput(it, state); continue; }
+        state.run = null;
+        if (it.kind === "user") state.turn.body.append(h("div", { class: "md" }, md(it.text, true)));
+        else if (it.kind === "assistant") state.turn.body.append(h("div", { class: "md" }, md(it.text, false)));
+        else if (it.kind === "shell") addShell(it, state);
+        else continue;
+        shown++;
+      }
     }
     return shown;
   }
@@ -134,7 +187,15 @@ export function chatPanel(name, hooks = {}) {
     try {
       const d = await api(`/api/project/${enc(name)}/chat/older?session=${enc(log.session)}&before=${log.start}`);
       const frag = document.createDocumentFragment();
-      render(log.fresh(d.items), { run: null }, frag);
+      const page = { turn: null, run: null, shell: null };
+      render(log.fresh(d.items), page, frag);
+      // the page's last turn and the first on screen by the same speaker become one turn
+      const first = list.firstElementChild;
+      if (page.turn && frag.lastElementChild === page.turn.el && first && first.dataset.speaker === page.turn.speaker) {
+        page.turn.body.append(...first.querySelector(".turn-body").childNodes);
+        first.remove();
+        if (tail.turn && tail.turn.el === first) tail.turn = page.turn;
+      }
       const oldTop = logEl.scrollTop, oldHeight = logEl.scrollHeight;
       list.prepend(frag);
       logEl.scrollTop = C.anchoredTop(oldTop, oldHeight, logEl.scrollHeight);
@@ -154,7 +215,7 @@ export function chatPanel(name, hooks = {}) {
   es.addEventListener("reset", (e) => {
     const d = JSON.parse(e.data);
     if (d.session_id === log.session) return; // a reconnect: keep the list; ids filter the repeat
-    list.replaceChildren(); tools.clear(); tail.run = null;
+    list.replaceChildren(); tools.clear(); tail.turn = null; tail.run = null; tail.shell = null;
     log.reset(d.session_id, d.start);
     olderError = null;
     stuck = true; hidePill(); updateTop();

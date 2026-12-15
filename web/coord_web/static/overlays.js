@@ -1,5 +1,5 @@
 // Overlays (SPEC "Overlay system"): the grouped inbox, approval / task / todo items from any project, the
-// terminal panel, the terminals directory, worker-document and ledger drawers, and the discard confirmation.
+// terminal panel, the terminals directory, worker-document drawers, and the discard confirmation.
 // Every one keeps its owning project and pane, so a decision always goes to the right place.
 "use strict";
 
@@ -8,9 +8,11 @@ import { onOverview, refreshOverview, store } from "./shell.js";
 
 // ---------------------------------------------------------------- the workspace queue
 // One record per item across projects, approvals first, then failures, blocked work and todos.
-export function queueItems(o) {
+// Every project's items, or only `project`'s.
+export function queueItems(o, project = null) {
   const out = [];
   for (const p of (o && o.projects) || []) {
+    if (project !== null && p.name !== project) continue;
     const a = p.attention || {};
     for (const d of a.dialogs || []) {
       out.push({ key: `${p.name}|d|${d.pane}`, project: p.name, kind: "dialog", rank: 0, label: d.role === "coordinator" ? "Dialog" : "Approval", cls: "wait", title: d.role === "coordinator" ? "coordinator" : d.task, item: d });
@@ -234,7 +236,7 @@ export function diffNodes(text) {
   return h("pre", { class: "diff", tabindex: "0", "aria-label": "Diff" }, code);
 }
 
-function mdNodes(text) {
+export function mdNodes(text) {
   const R = window.CoordRender;
   try { return h("div", { class: "md small" }, R ? R.renderMarkdown(text) : text); } catch (_) { return h("div", { class: "doc-text" }, text); }
 }
@@ -268,19 +270,6 @@ export function openDocs(project, task, docs, which, pane) {
       dlg.setBody(h("p", { class: "error" }, `Could not load the ${doc.label.toLowerCase()}: ${e.message}`), h("button", { type: "button", class: "btn", onclick: load }, "Retry"));
     }
   }
-  load();
-}
-
-export function openLedger(project, stream) {
-  const dlg = openDialog({ kind: "drawer", title: stream, sub: `${project} / Ledger`, body: [h("p", { class: "meta", role: "status" }, "Loading the ledger…")] });
-  const load = async () => {
-    try {
-      const text = await api(`/api/project/${enc(project)}/stream/${enc(stream)}`);
-      dlg.setBody(String(text).trim() ? mdNodes(String(text)) : h("p", { class: "meta" }, "The ledger is empty."));
-    } catch (e) {
-      dlg.setBody(h("p", { class: "error" }, `Could not load the ledger: ${e.message}`), h("button", { type: "button", class: "btn", onclick: load }, "Retry"));
-    }
-  };
   load();
 }
 
