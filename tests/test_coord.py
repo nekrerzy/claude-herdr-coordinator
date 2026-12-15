@@ -486,6 +486,44 @@ def test_doctor_with_fakes(coord, monkeypatch, capsys):
     assert "FAIL  claude" in out and "older than 2.1.321" in out and "FAIL  policy tier routine" in out
 
 
+def test_doctor_web_check(coord, monkeypatch, tmp_path):
+    import socket
+
+    monkeypatch.chdir(tmp_path)  # a relative socket path: AF_UNIX paths are capped near 104 bytes on macOS
+    monkeypatch.setenv("HERDR_SOCKET_PATH", "h.sock")
+    monkeypatch.setenv("COORD_WEB_PORT", "24321")
+    checks = {name: (level, detail) for level, name, detail in coord.check_web()}
+    assert checks["web ui"][0] == "ok" and checks["web ui"][1].endswith("web/coord_web/server.py")
+    assert checks["web herdr socket"][0] == "warn" and "--socket" in checks["web herdr socket"][1]
+    assert checks["web port"] == ("info", "127.0.0.1:24321 free")
+    with socket.socket(socket.AF_UNIX) as herdr, socket.socket() as busy:
+        herdr.bind("h.sock")
+        herdr.listen()
+        busy.bind(("127.0.0.1", 24321))
+        busy.listen()
+        checks = {name: (level, detail) for level, name, detail in coord.check_web()}
+    assert checks["web herdr socket"] == ("ok", "h.sock accepts connections")
+    assert checks["web port"][0] == "info" and "in use" in checks["web port"][1]
+    monkeypatch.setattr(coord, "TOOL_DIR", tmp_path / "old-clone")
+    assert coord.check_web() == [
+        (
+            "warn",
+            "web ui",
+            f"{tmp_path / 'old-clone/web/coord_web/server.py'} missing; this clone has no web UI "
+            "(update it with git pull)",
+        )
+    ]
+
+
+def test_doctor_warns_when_coord_web_is_not_linked(coord, monkeypatch, capsys):
+    fakebin = make_fakebin(coord.tmp / "fakebin")
+    monkeypatch.setenv("PATH", f"{fakebin}:/usr/bin:/bin")
+    coord.main(["doctor"])
+    out = capsys.readouterr().out
+    assert f"warn  coord-web              not on PATH; run {coord.TOOL_DIR / 'scripts' / 'install.sh'}" in out
+    assert "web ui" in out and "web port" in out
+
+
 def install_env(tmp_path: Path) -> dict:
     fakebin = tmp_path / "fakebin"
     if not fakebin.exists():
@@ -507,6 +545,7 @@ def test_installer_dry_run_touches_nothing(tmp_path):
     assert out.returncode == 0, out.stderr
     fakehome = tmp_path / "fakehome"
     assert f"would link {fakehome}/.local/bin/coord -> {ROOT}/bin/coord" in out.stdout
+    assert f"would link {fakehome}/.local/bin/coord-web -> {ROOT}/bin/coord-web" in out.stdout
     assert "would create in COORD_HOME=" in out.stdout and "is not on PATH" in out.stdout
     assert list(fakehome.iterdir()) == []
 
@@ -523,6 +562,10 @@ def test_installer_is_idempotent_and_uninstall_keeps_state(tmp_path):
     policy.write_text('{"max_active_workers": 1}\n')  # user edits survive a re-install
     out = install(tmp_path, "--no-sync")
     assert out.returncode == 0 and f"ok    {link}" in out.stdout and "already initialized" in out.stdout
+    web = fakehome / ".local" / "bin" / "coord-web"
+    assert f"ok    {web} -> {(ROOT / 'bin' / 'coord-web').resolve()}" in out.stdout
+    helped = subprocess.run([str(web), "--help"], capture_output=True, text=True, cwd=tmp_path)  # any directory
+    assert helped.returncode == 0 and "--socket" in helped.stdout and "coord web UI" in helped.stdout
     assert policy.read_text() == '{"max_active_workers": 1}\n'
     other = fakehome / ".local" / "bin" / "coord-coordinator"
     other.unlink()
@@ -531,7 +574,7 @@ def test_installer_is_idempotent_and_uninstall_keeps_state(tmp_path):
     assert out.returncode == 1 and "pass --force" in out.stderr
     assert install(tmp_path, "--no-sync", "--force").returncode == 0
     out = install(tmp_path, "--uninstall")
-    assert out.returncode == 0 and not link.exists() and not other.is_symlink()
+    assert out.returncode == 0 and not link.exists() and not other.is_symlink() and not web.is_symlink()
     assert policy.exists()  # state is never removed
 
 

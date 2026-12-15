@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install coord from this clone: check prerequisites, link coord + coord-coordinator into ~/.local/bin,
+# Install coord from this clone: check prerequisites, link coord, coord-coordinator and coord-web into ~/.local/bin,
 # create COORD_HOME with a default policy. Idempotent; never overwrites state.
 # Usage: scripts/install.sh [--bin-dir DIR] [--dry-run] [--uninstall] [--force] [--no-sync]
 set -euo pipefail

@@ -4460,7 +4460,8 @@ def cmd_hook(args: argparse.Namespace) -> None:
 
 # ------------------------------------------------------- install / doctor
 
-LINKED = ("coord", "coord-coordinator")
+LINKED = ("coord", "coord-coordinator", "coord-web")
+WEB_PORT = 24290  # coord-web default (web/coord_web/server.py); COORD_WEB_PORT overrides
 
 
 def fmt_version(v: tuple[int, ...]) -> str:
@@ -4517,6 +4518,32 @@ def check_policy(policy: dict) -> list[tuple[str, str, str]]:
                 f"{model} / {effort}" + ("" if ok else f" (models: {KNOWN_MODELS}; efforts: {EFFORTS})"),
             )
         )
+    return out
+
+
+def check_web() -> list[tuple[str, str, str]]:
+    """Can coord-web start: its server in this clone, the Herdr socket it would use, its default port (read-only)."""
+    server = TOOL_DIR / "web" / "coord_web" / "server.py"
+    if not server.is_file():
+        return [("warn", "web ui", f"{server} missing; this clone has no web UI (update it with git pull)")]
+    out = [("ok", "web ui", str(server))]
+    sock = herdr_socket()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(str(sock))
+        out.append(("ok", "web herdr socket", f"{sock} accepts connections"))
+    except OSError as exc:
+        out.append(
+            ("warn", "web herdr socket", f"{sock}: {exc.strerror or exc}; start Herdr, or pass coord-web --socket PATH")
+        )
+    port = int(os.environ.get("COORD_WEB_PORT") or WEB_PORT)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            out.append(("info", "web port", f"127.0.0.1:{port} free"))
+        except OSError:
+            out.append(("info", "web port", f"127.0.0.1:{port} in use (a running coord-web holds it; else --port N)"))
     return out
 
 
@@ -4617,6 +4644,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         if sock.exists()
         else ("warn", "herdr socket", f"{sock} not found; start Herdr (or set HERDR_SOCKET_PATH)")
     )
+    checks += check_web()
     checks.append(
         ("ok", "HERDR_ENV", "inside a Herdr pane")
         if os.environ.get("HERDR_ENV") == "1"
@@ -4701,6 +4729,7 @@ def cmd_install(args: argparse.Namespace) -> None:
         "  coord repo add <name> <path>        # register YOUR repositories (each person keeps their own)\n"
         "  herdr                               # start Herdr, then in a pane:\n"
         "  coord-coordinator                   # start the coordinator session\n"
+        "  coord-web                           # optional: the web UI (prints a login link)\n"
         f"  {TOOL_DIR / 'scripts' / 'demo-setup.sh'}   # optional: a disposable demo"
     )
     if os.environ.get("COORD_HOME"):
@@ -4989,7 +5018,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="read-only health check of the setup").set_defaults(fn=cmd_doctor)
 
     inst = sub.add_parser("install", help="link coord into a bin dir and create COORD_HOME (idempotent)")
-    inst.add_argument("--bin-dir", help="where to link coord and coord-coordinator (default ~/.local/bin)")
+    inst.add_argument("--bin-dir", help="where to link coord, coord-coordinator and coord-web (default ~/.local/bin)")
     inst.add_argument("--dry-run", action="store_true", help="print what would happen; change nothing")
     inst.add_argument("--uninstall", action="store_true", help="remove the links to this clone; state is kept")
     inst.add_argument("--force", action="store_true", help="replace symlinks that point to another clone")
