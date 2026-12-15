@@ -1,0 +1,47 @@
+/* Fonts and colour tokens. Fonts are vendored in ../fonts (OFL, @fontsource 5.3.0): nothing loads from the network.
+   The theme is chosen by data-theme on <html>, set before first paint by theme.js (saved choice, else the system). */
+@font-face {font-family:"Atkinson Hyperlegible Next"; font-style:normal; font-weight:400; font-display:swap; src:url(../fonts/atkinson-hyperlegible-next/atkinson-hyperlegible-next-latin-400-normal.woff2) format("woff2")}
+@font-face {font-family:"Atkinson Hyperlegible Next"; font-style:normal; font-weight:500; font-display:swap; src:url(../fonts/atkinson-hyperlegible-next/atkinson-hyperlegible-next-latin-500-normal.woff2) format("woff2")}
+@font-face {font-family:"Atkinson Hyperlegible Next"; font-style:normal; font-weight:600; font-display:swap; src:url(../fonts/atkinson-hyperlegible-next/atkinson-hyperlegible-next-latin-600-normal.woff2) format("woff2")}
+@font-face {font-family:"Atkinson Hyperlegible Next"; font-style:normal; font-weight:700; font-display:swap; src:url(../fonts/atkinson-hyperlegible-next/atkinson-hyperlegible-next-latin-700-normal.woff2) format("woff2")}
+@font-face {font-family:"JetBrains Mono"; font-style:normal; font-weight:400; font-display:swap; src:url(../fonts/jetbrains-mono/jetbrains-mono-latin-400-normal.woff2) format("woff2")}
+@font-face {font-family:"JetBrains Mono"; font-style:normal; font-weight:500; font-display:swap; src:url(../fonts/jetbrains-mono/jetbrains-mono-latin-500-normal.woff2) format("woff2")}
+@font-face {font-family:"JetBrains Mono"; font-style:normal; font-weight:700; font-display:swap; src:url(../fonts/jetbrains-mono/jetbrains-mono-latin-700-normal.woff2) format("woff2")}
+
+:root {
+  color-scheme:light;
+  --ink:#142032; --body:#334053; --dim:#536277;
+  --paper:#fff; --canvas:#eef1f5; --well:#f4f6f9;
+  --line:#cfd6e0; --edge:#b6c1cf; --field:#7c899c;
+  --accent:#205bb1; --deep:#144785; --tint:#eaf2ff; --focus:#125bbc; --on-action:#fff;
+  --wait:#795019; --pending:#996316; --warm:#fbf7f0; --sand:#dac7a9;
+  --danger:#902435; --danger-hover:#7f2030; --negative:#fbeef0;
+  --ok:#136e55; --positive:#e6f5ef;
+  --term:#141e2a; --inverse:#edf1f5; --scrim:#10213655;
+  --shadow:0 3px 8px #1426370b,0 12px 32px #14263716;
+  /* code colours (highlight.js classes), each 4.5:1 or better on --well */
+  --hl-keyword:#8a2f6b; --hl-string:#1c6b3a; --hl-number:#8a4a00; --hl-comment:#5d6878; --hl-title:#24539f; --hl-attr:#7a3fae;
+  --rail:clamp(256px,calc(192px + 5vw),288px); --bar:56px;
+  --gap:16px; --pad:20px; --margin:24px; --shell:1920px;
+  --limit:calc(var(--shell) - var(--rail) - 2 * var(--margin));
+  --outer:max(var(--margin), (100vw - var(--rail) - var(--limit)) / 2);
+  --tracks:10;
+  --mono:"JetBrains Mono","Adwaita Mono",ui-monospace,SFMono-Regular,Consolas,monospace;
+  --sans:"Atkinson Hyperlegible Next","Adwaita Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  font:100%/1.5 var(--sans); font-variant-numeric:tabular-nums;
+  color:var(--body); background:var(--canvas); -webkit-text-size-adjust:100%;
+  scroll-padding-top:calc(var(--bar) + var(--gap));
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --ink:#f1f4fa; --body:#d6ddea; --dim:#acb9cc;
+  --paper:#191f2a; --canvas:#10141c; --well:#222a38;
+  --line:#364153; --edge:#495971; --field:#788aa6;
+  --accent:#88b5ff; --deep:#b3d1ff; --tint:#213555; --focus:#9dcaff; --on-action:#0b192c;
+  --wait:#edb969; --pending:#d9a357; --warm:#2c2722; --sand:#64513c;
+  --danger:#ff99a6; --danger-hover:#ffb9bf; --negative:#422530;
+  --ok:#8be2c7; --positive:#19372f;
+  --term:#0b1018; --inverse:#edf1f5; --scrim:#04070d99;
+  --shadow:0 3px 8px #0002,0 12px 32px #0004;
+  --hl-keyword:#f29fd0; --hl-string:#9fdcae; --hl-number:#f0bd7c; --hl-comment:#a3afc2; --hl-title:#9cc2ff; --hl-attr:#cfb0f5;
+}

@@ -1,0 +1,219 @@
+// Shared helpers: DOM building, icons, the API, timers tied to the current route, toasts, dialogs and menus.
+// Server data only ever enters the page as text nodes / textContent (never innerHTML); Markdown goes through
+// render.js, which sanitises it.
+"use strict";
+
+export const $ = (id) => document.getElementById(id);
+export const enc = encodeURIComponent;
+
+export function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else if (k === "checked") el.checked = !!v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  return el;
+}
+
+// Inline icons: fixed path data on a 24-unit grid (trusted constants; no server data goes into SVG).
+const ICONS = {
+  below: "M12 4v16m-6-6 6 6 6-6", up: "M12 20V4m-6 6 6-6 6 6", chat: "M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1ZM7 9h10M7 13h6",
+  close: "m5 5 14 14M19 5 5 19", copy: "M9 8h12v13H9zM5 16H3V3h12v2", down: "m6 9 6 6 6-6",
+  expand: "M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7", grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  inbox: "M2 13 5 4h14l3 9v7H2ZM2 13h6l1.5 3h5l1.5-3h6", ledger: "M4 4h16v16H4zM8 4v16M11.5 9H17m-5.5 4H15",
+  left: "M20 12H4m6-6-6 6 6 6", list: "M3 5h18M3 12h18M3 19h18", moon: "M20.7 14a9 9 0 0 1-10.8-10.8A9 9 0 1 0 20.7 14Z",
+  more: "M5 12h.3m6.55 0h.3m6.55 0h.3", plus: "M4 12h16M12 4v16", repo: "M5 19V5q0-2 2-2h12v18H7a2 2 0 1 1 0-4h12M9 7h5",
+  right: "m9 6 6 6-6 6", sun: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
+  swap: "m7 8 5-5 5 5m-10 8 5 5 5-5", terminal: "M2 4h20v16H2zM6 9l3 3-3 3m6 0h5", check: "m4 13 5 5L20 6",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6", filter: "M3 6h18M6 12h12m-9 6h6",
+};
+const SVG = "http://www.w3.org/2000/svg";
+export function icon(name, cls) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", `ico ${name}${cls ? " " + cls : ""}`);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+export function brandMark() {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "mark");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "currentColor");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", "M1 7 7 1h16v5H8.8L6 8.8v6.4L8.8 18H23v5H7l-6-6zM10 10h11l-4 4h-7z");
+  svg.append(path);
+  return svg;
+}
+
+export async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "X-Coord-Web": "1" },
+  };
+  const r = await fetch(path, opts);
+  const ctype = r.headers.get("Content-Type") || "";
+  const data = ctype.startsWith("application/json") ? await r.json().catch(() => ({})) : await r.text();
+  if (!r.ok) {
+    const err = new Error((data && data.error) || `${r.status} ${r.statusText}`);
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+// ---------------------------------------------------------------- formatting
+export function fmtDuration(s) {
+  if (s === null || s === undefined) return null;
+  const m = Math.floor(s / 60), hh = Math.floor(m / 60);
+  return hh ? `${hh}h ${m % 60}m` : `${m}m`;
+}
+export const shortModel = (m) => (m || "").replace(/^claude-/, "").replace(/-(\d+)-(\d+)/, " $1.$2").replace(/^./, (c) => c.toUpperCase());
+export function fmtTime(ts) {
+  if (!ts) return null;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+// "opus-5-5 ✓" -> {text: "Opus 5.5", verified: true}; "-" or empty -> null
+export function modelOf(m) {
+  if (!m || m === "-") return null;
+  const verified = /✓/.test(m);
+  return { text: shortModel(m.replace(/[✓✗?]/g, "").trim()), verified };
+}
+export function effortOf(e) {
+  if (!e || e === "-") return null;
+  return { text: e.replace(/[✓✗?]/g, "").trim(), verified: /✓/.test(e) };
+}
+export function pctOf(ctx) {
+  const m = /(\d+(?:\.\d+)?)%/.exec(ctx || "");
+  return m ? Math.max(0, Math.min(100, +m[1])) : null;
+}
+
+// ---------------------------------------------------------------- route lifetime
+let cleanup = [];
+export function onLeave(fn) { cleanup.push(fn); }
+export function leaveRoute() {
+  for (const fn of cleanup.splice(0)) { try { fn(); } catch (_) { /* closing */ } }
+}
+// Run fn now and every ms until the route changes; returns a function that runs it again at once.
+export function every(ms, fn) {
+  let stop = false, t = null, running = false;
+  const tick = async () => {
+    if (stop || running) return;
+    clearTimeout(t);
+    running = true;
+    try { await fn(); } catch (e) { console.warn(e); }
+    running = false;
+    if (!stop) t = setTimeout(tick, ms);
+  };
+  tick();
+  onLeave(() => { stop = true; clearTimeout(t); });
+  return tick;
+}
+
+// ---------------------------------------------------------------- toast
+let toastTimer = null;
+export function toast(msg, err) {
+  const t = $("toast");
+  t.replaceChildren(h("span", {}, msg));
+  t.className = "toast" + (err ? " error" : "");
+  t.setAttribute("role", err ? "alert" : "status");
+  if (err) t.append(h("button", { type: "button", class: "btn", onclick: () => hideToast() }, "Dismiss"));
+  clearTimeout(toastTimer);
+  try { if (t.matches(":popover-open")) t.hidePopover(); t.showPopover(); } catch (_) { /* no popover support */ }
+  toastTimer = setTimeout(hideToast, err ? 8000 : 3500);
+}
+function hideToast() { try { $("toast").hidePopover(); } catch (_) { /* closed */ } }
+
+// ---------------------------------------------------------------- dialogs
+// A modal <dialog>: the page is inert behind it, focus stays inside, Esc closes the top one, and focus returns to
+// the control that opened it. kind: "modal" | "modal wide" | "drawer" | "console".
+export function openDialog({ kind = "modal", title, sub, label, role = "dialog", head, body, foot, tabs, onClose, closeLabel = "Close" }) {
+  const opener = document.activeElement;
+  const id = `dlg-${Math.random().toString(36).slice(2, 9)}`;
+  const titleEl = h("h2", { id }, title);
+  const close = h("button", { type: "button", class: "btn icon", "aria-label": closeLabel }, icon("close"));
+  const headEl = h("header", { class: "overlay-head" },
+    h("div", { class: "overlay-title" }, label ? h("span", { class: "meta" }, label) : null, titleEl, sub ? h("span", { class: "meta" + (sub.mono ? " mono" : "") }, sub.text || sub) : null),
+    head || null, close);
+  const bodyEl = h("div", { class: "overlay-body" }, body || []);
+  const footEl = foot ? h("footer", { class: "overlay-foot" }, foot) : null;
+  const dlg = h("dialog", { class: kind, role, "aria-labelledby": id }, headEl, tabs || null, bodyEl, footEl);
+  let closed = false;
+  const api_ = {
+    el: dlg, body: bodyEl, head: headEl, foot: footEl, titleEl,
+    close() { if (!closed) dlg.close(); },
+    setBody(...kids) { bodyEl.replaceChildren(...kids.flat()); },
+    setFoot(...kids) { if (footEl) footEl.replaceChildren(...kids.flat()); },
+  };
+  close.addEventListener("click", () => api_.close());
+  dlg.addEventListener("close", () => {
+    closed = true;
+    try { if (onClose) onClose(); } finally {
+      dlg.remove();
+      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+    }
+  });
+  document.body.append(dlg);
+  dlg.showModal();
+  const auto = dlg.querySelector("[autofocus]");
+  (auto || close).focus();
+  return api_;
+}
+export function closeAllDialogs() {
+  for (const d of [...document.querySelectorAll("dialog[open]")]) d.close();
+}
+
+// ---------------------------------------------------------------- menus
+// A popover menu aligned with its trigger's edge, flipped to stay in the viewport; closes on selection, outside
+// click or Esc. build() returns the rows (rebuilt on every open so they are current).
+export function menu(trigger, build, { wide = false, label = "Menu", align = "end", persist = false } = {}) {
+  const box = h("div", { class: "menu" + (wide ? " wide" : ""), popover: "auto", role: "group", "aria-label": label });
+  document.body.append(box);
+  trigger.setAttribute("aria-haspopup", "true");
+  trigger.setAttribute("aria-expanded", "false");
+  box.addEventListener("toggle", (e) => {
+    trigger.setAttribute("aria-expanded", String(e.newState === "open"));
+    if (e.newState === "closed" && box.contains(document.activeElement)) trigger.focus();
+  });
+  box.addEventListener("click", (e) => { if (e.target.closest("a,button:not([data-keep])")) box.hidePopover(); });
+  function place() {
+    const r = trigger.getBoundingClientRect();
+    const w = box.offsetWidth, hgt = box.offsetHeight, vw = innerWidth, vh = innerHeight;
+    if (vw <= 740) { box.style.left = `${Math.max(8, (vw - w) / 2)}px`; box.style.top = `${Math.max(8, (vh - hgt) / 2)}px`; return; }
+    let left = align === "end" ? r.right - w : r.left;
+    if (left + w > vw - 8) left = vw - 8 - w;
+    if (left < 8) left = 8;
+    let top = r.bottom + 4;
+    if (top + hgt > vh - 8 && r.top - 4 - hgt >= 8) top = r.top - 4 - hgt;
+    box.style.left = `${left}px`;
+    box.style.top = `${Math.max(8, Math.min(top, vh - 8 - hgt))}px`;
+  }
+  box.style.position = "fixed";
+  box.style.inset = "auto";
+  trigger.addEventListener("click", () => {
+    if (box.matches(":popover-open")) { box.hidePopover(); return; }
+    box.replaceChildren(...build().flat().filter(Boolean));
+    box.showPopover();
+    place();
+    const first = box.querySelector("[autofocus],a,button:not(:disabled),input");
+    if (first) first.focus();
+  });
+  if (!persist) onLeave(() => box.remove());
+  return box;
+}

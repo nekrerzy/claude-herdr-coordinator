@@ -165,7 +165,10 @@ class App:
                     "writes": rec.get("writes") or [],
                     "needs": needs["count"],
                     "ready": needs["ready"],
+                    "running": needs["running"],
                     "coordinator": self.coordinator_status(name, panes),
+                    # the items behind the count, for the cross-project queue and inbox
+                    "attention": {k: needs[k] for k in ("dialogs", "blocked", "failed", "todos")},
                 }
             )
         return {"projects": projects, "herdr": {"ok": panes is not None, "error": self.herdr_error()}}
@@ -290,6 +293,7 @@ class App:
             "needs": needs,
             "workers": self.workers(name, panes),
             "streams": self.store.streams(name),
+            "events": self.store.events(name),
             "watcher": self.store.watcher_alive(name),
             "herdr": {"ok": panes is not None, "error": self.herdr_error()},
         }

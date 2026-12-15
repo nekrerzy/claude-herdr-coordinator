@@ -93,6 +93,14 @@ def test_code_fence_keeps_its_text_and_label(rendered):
     assert r["code_label"] == "bash" and "script" not in r["tags"]
     assert "echo '<script>window.__pwned=13</script>'" in r["text"]
     assert rendered["fence_nolang"]["code_label"] == "text" and "b" not in rendered["fence_nolang"]["tags"]
+    assert rendered["fence_nolang"]["code_head"] == "text"
+
+
+def test_one_line_shell_samples_get_a_prompt_and_others_a_header(rendered):
+    one = rendered["fence"]
+    assert one["code_single"] and one["code_prompt"] == "$" and one["code_head"] is None
+    multi = rendered["fence_multi"]
+    assert not multi["code_single"] and multi["code_head"] == "bash" and "make lint" in multi["text"]
 
 
 def test_tables_scroll_in_a_box_and_cells_are_sanitised(rendered):

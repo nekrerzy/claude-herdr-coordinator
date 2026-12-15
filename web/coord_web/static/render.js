@@ -1,4 +1,4 @@
-// Markdown for chat bubbles: marked (GFM) -> DOMPurify -> DOM, plus code blocks with highlight.js.
+// Markdown for the chat and worker documents: marked (GFM) -> DOMPurify -> DOM, plus code blocks with highlight.js.
 // Transcript text is untrusted (tool output, other people's text). Every render is sanitised with an allowlist;
 // raw HTML in the Markdown is shown as text, links open in a new tab without opener or referrer, only http(s) and
 // mailto links keep their href, and images become links (no remote loads). Exposes window.CoordRender.
@@ -65,30 +65,76 @@
     }
   }
 
-  // A code block: header (language label, copy button) over a horizontally scrolling <pre>.
+  const SHELL = new Set(["bash", "sh", "shell", "console", "zsh"]);
+  const SVG = "http://www.w3.org/2000/svg";
+  function copyIcon(doc) {
+    const svg = doc.createElementNS(SVG, "svg");
+    svg.setAttribute("class", "ico");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = doc.createElementNS(SVG, "path");
+    path.setAttribute("d", "M9 8h12v13H9zM5 16H3V3h12v2");
+    svg.append(path);
+    return svg;
+  }
+
+  // Copy the original bytes; on failure select the text so it can be copied by hand.
+  function copyButton(doc, text, label, codeEl) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "btn plain copy";
+    btn.setAttribute("aria-label", `Copy ${label}`);
+    const word = doc.createElement("span");
+    word.textContent = "Copy";
+    btn.append(copyIcon(doc), word);
+    btn.addEventListener("click", async () => {
+      try {
+        await root.navigator.clipboard.writeText(text);
+        word.textContent = "Copied";
+      } catch (_) {
+        word.textContent = "Copy failed";
+        try {
+          const range = doc.createRange();
+          range.selectNodeContents(codeEl);
+          const sel = root.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } catch (_) { /* nothing to select */ }
+      }
+      setTimeout(() => { word.textContent = "Copy"; }, 1500);
+    });
+    return btn;
+  }
+
+  // A code block. One-line shell samples: a prompt marker, the command and Copy at the end. Others: a header with
+  // the language (or input / result / error) and Copy, over a locally scrolling <pre>.
   function codeBlock(text, lang, opts = {}) {
     const doc = root.document;
+    const label = opts.label || lang || "text";
     const wrap = doc.createElement("div");
-    wrap.className = "codeblock";
-    const head = doc.createElement("div");
-    head.className = "codeblock-head";
-    const label = doc.createElement("span");
-    label.textContent = opts.label || lang || "text";
-    const copy = doc.createElement("button");
-    copy.type = "button";
-    copy.className = "codeblock-copy";
-    copy.textContent = "Copy";
-    copy.addEventListener("click", async () => {
-      try { await root.navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
-      catch (_) { copy.textContent = "Copy failed"; }
-      setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-    });
-    head.append(label, copy);
+    wrap.className = "block";
+    wrap.dataset.lang = label;
     const pre = doc.createElement("pre");
+    pre.tabIndex = 0;
     const code = doc.createElement("code");
     const lit = highlight(text, lang);
     if (lit) { code.className = "hljs"; code.append(lit); } else code.textContent = text;
     pre.append(code);
+    if (!opts.label && SHELL.has((lang || "").toLowerCase()) && !text.includes("\n")) {
+      wrap.classList.add("single");
+      const prompt = doc.createElement("span");
+      prompt.className = "prompt";
+      prompt.setAttribute("aria-hidden", "true");
+      prompt.textContent = "$";
+      wrap.append(prompt, pre, copyButton(doc, text, label, code));
+      return wrap;
+    }
+    const head = doc.createElement("div");
+    head.className = "block-head";
+    const name = doc.createElement("span");
+    name.textContent = label;
+    if (opts.error) name.className = "err";
+    head.append(name, copyButton(doc, text, label, code));
     wrap.append(head, pre);
     return wrap;
   }
@@ -104,8 +150,12 @@
       pre.replaceWith(codeBlock((code || pre).textContent.replace(/\n$/, ""), lang ? lang[1] : ""));
     }
     for (const table of [...frag.querySelectorAll("table")]) {
+      for (const th of table.querySelectorAll("thead th")) th.setAttribute("scope", "col");
       const box = root.document.createElement("div");
       box.className = "table-wrap";
+      box.setAttribute("role", "region");
+      box.setAttribute("aria-label", "Table");
+      box.tabIndex = 0;
       table.replaceWith(box);
       box.append(table);
     }

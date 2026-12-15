@@ -30,6 +30,7 @@ const CASES = {
   link: "[docs](https://example.com/docs \"title\")",
   fence: "```bash\necho '<script>window.__pwned=13<\/script>'\n```",
   fence_nolang: "```\nplain <b>text</b>\n```",
+  fence_multi: "```bash\nmake test\nmake lint\n```",
   table: "| a | b |\n|---|---|\n| 1 | <img src=x onerror=window.__pwned=14> |",
   tasks: "- [x] done\n- [ ] todo",
   inline_code: "run `rm -rf <dir>` now",
@@ -53,7 +54,10 @@ for (const [name, md] of Object.entries(CASES)) {
     hrefs: [...box.querySelectorAll("[href]")].map((a) => a.getAttribute("href")),
     links: [...box.querySelectorAll("a[href]")].map((a) => ({ target: a.getAttribute("target"), rel: a.getAttribute("rel") })),
     checkboxes: [...box.querySelectorAll("input")].map((i) => ({ type: i.type, disabled: i.disabled })),
-    code_label: (box.querySelector(".codeblock-head span") || {}).textContent || null,
+    code_label: (box.querySelector(".block") || { dataset: {} }).dataset.lang || null,
+    code_single: !!box.querySelector(".block.single"),
+    code_prompt: (box.querySelector(".block .prompt") || {}).textContent || null,
+    code_head: (box.querySelector(".block-head span") || {}).textContent || null,
     in_table_wrap: !!box.querySelector(".table-wrap > table"),
   };
 }

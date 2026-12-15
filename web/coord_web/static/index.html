@@ -3,29 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>coord</title>
+<title>Coord</title>
+<script src="/static/theme.js"></script>
+<link rel="preload" href="/static/fonts/atkinson-hyperlegible-next/atkinson-hyperlegible-next-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/vendor/xterm-6.0.0.css">
-<link rel="stylesheet" href="/static/vendor/highlight-11.12.0/github.min.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/css/tokens.css">
+<link rel="stylesheet" href="/static/css/base.css">
+<link rel="stylesheet" href="/static/css/layout.css">
+<link rel="stylesheet" href="/static/css/components.css">
 </head>
 <body>
-<header class="top">
-  <a class="logo" href="#/">COORD</a>
-  <span id="crumb" class="crumb"></span>
-  <span class="grow"></span>
-  <span id="watcher" class="status-dot hidden"></span>
-  <span id="herdr" class="muted small"></span>
-  <a class="btn-ghost" href="#/repos">Repos</a>
-  <a class="btn-ghost" href="#/terminals">Terminals</a>
-</header>
-<div id="app"></div>
-<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-  <div class="modal-box">
-    <div class="modal-head"><h2 id="modal-title"></h2><span class="grow"></span><button type="button" id="modal-close" class="btn">Close</button></div>
-    <pre id="modal-body" class="mono"></pre>
-  </div>
-</div>
-<div id="toast" class="toast hidden" role="status"></div>
+<div class="frame"><main class="page" id="main" tabindex="-1"></main></div>
+<div id="toast" class="toast" popover="manual" role="status"></div>
 <script src="/static/vendor/xterm-6.0.0.js"></script>
 <script src="/static/vendor/addon-fit-0.11.0.js"></script>
 <script src="/static/vendor/marked-18.4.1.umd.js"></script>

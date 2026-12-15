@@ -1,0 +1,161 @@
+/* Frame: the bar, the project rail and the page grid (SPEC "Grid and reading order"). The frame fills the
+   viewport up to 1920 px including the rail, then centres. */
+.mast {position:sticky; top:0; z-index:4; display:flex; align-items:center; height:var(--bar); gap:16px; border-bottom:1px solid var(--line); background:var(--paper); padding-inline:22px}
+.brand {display:flex; align-items:center; gap:9px; min-height:44px; color:var(--ink); font-size:1.3125rem; font-weight:700; letter-spacing:-.04em; text-decoration:none}
+.brand:hover {color:var(--ink)}
+.mark {width:23px; height:23px; color:var(--accent)}
+.crumb {color:var(--dim); font-size:.9375rem}
+.health {display:flex; align-items:center; gap:20px; font-size:.875rem; color:var(--dim)}
+.health>span {display:flex; align-items:center; gap:8px}
+.mast .health {margin-left:auto; padding-right:18px; border-right:1px solid var(--line); min-height:32px}
+.global strong,.pending-count {color:var(--wait); font-weight:600; font-variant-numeric:tabular-nums}
+.theme {display:flex; gap:2px; padding:1px; border:1px solid var(--line); border-radius:6px; background:var(--well)}
+.theme label {position:relative; display:grid; place-items:center; width:40px; height:40px; cursor:pointer; color:var(--dim); border-radius:4px}
+.theme input {position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; margin:0}
+.theme label:has(:checked) {background:var(--paper); box-shadow:0 0 0 1px var(--line); color:var(--accent)}
+.theme label:has(:focus-visible) {outline:2px solid var(--focus); outline-offset:2px}
+.theme:hover {border-color:var(--field)}
+.mobile.btn {display:none}
+
+/* Left rail: workspace links, projects with Need / Run / Ready, utilities, the coordinator in view */
+.side {position:fixed; z-index:3; left:max(0px,(100% - 1920px)/2); top:var(--bar); bottom:0; width:var(--rail); background:var(--paper); border-right:1px solid var(--line); overflow:auto; padding:16px 12px; display:flex; flex-direction:column; gap:16px}
+.side>* {flex:none}
+.links {display:grid; gap:2px}
+.links .btn {justify-content:flex-start; width:100%; gap:12px; padding-inline:11px; font-size:1rem}
+.links .btn .ico,.utility .ico {height:18px; width:18px; color:var(--dim)}
+.links .btn[aria-current],.utility .btn[aria-current] {background:var(--tint); color:var(--deep)}
+.links .btn[aria-current] .ico {color:var(--deep)}
+.project-index {border-block:1px solid var(--line); padding-block:10px 12px; --counts:minmax(0,1fr) 35px 31px 40px}
+.side-label {display:flex; justify-content:space-between; align-items:center; margin:0 1px 5px 10px}
+.side-label h2 {font-size:1rem}
+.side-label .total {margin-left:5px}
+.side-label .btn {font-size:.875rem; gap:4px}
+.side-label .ico {width:15px; height:15px}
+.column-key,.project-list .item {display:grid; align-items:center; grid-template-columns:var(--counts); padding-inline:8px 4px; gap:0}
+.column-key {color:var(--dim); font-size:.8125rem; font-weight:500; margin-bottom:4px}
+.project-list {display:grid; gap:1px}
+.project-list .item {min-height:43px; border-radius:5px; font-size:.9375rem; font-weight:400; padding-block:8px; color:var(--body)}
+.project-list .item[aria-current] {box-shadow:inset 3px 0 var(--accent); font-weight:600}
+.project-name {display:flex; min-width:0; gap:6px; align-items:center}
+.project-name::before {content:""; flex:none; height:7px; width:7px; border-radius:50%; background:var(--dim)}
+.idle .project-name::before {box-sizing:border-box; background:transparent; border:1px solid var(--dim)}
+.waiting .project-name::before {background:var(--pending)}
+.ready .project-name::before {background:var(--ok)}
+.running .project-name::before {background:var(--accent)}
+.column-key span:not(:first-child),.project-count {text-align:center}
+.project-count {font-size:.9375rem; font-variant-numeric:tabular-nums; font-weight:500}
+.project-count.empty {color:var(--dim); font-size:.875rem}
+.project-count.wait {font-weight:700}
+.project-list .item .meta {grid-column:2/-1; text-align:right; margin-right:6px}
+.utility {display:grid; grid-template-columns:1fr 1.2fr; gap:6px}
+.utility .btn {padding-inline:5px}
+.session {padding:14px; margin-top:auto; display:grid; gap:8px; background:var(--well)}
+.session header {display:flex; gap:8px; justify-content:space-between; align-items:center}
+.session h2 {font-size:1rem}
+.session p {font-size:.9375rem}
+.context-bar {height:5px; background:var(--line)}
+.context-bar span {display:block; height:100%; background:var(--accent)}
+@media (min-width:1680px) {
+  .project-index {--counts:minmax(0,1fr) 40px 38px 44px}
+  .project-list .item {font-size:1rem}
+}
+@media (max-height:910px) {
+  .side {padding-block:12px; gap:12px}
+  .links {gap:0}
+  .links .btn {min-height:40px; padding-block:6px}
+  .project-index {padding-block:6px 8px}
+  .project-list .item {min-height:40px; padding-block:6px}
+  .session {padding:10px 12px; gap:4px}
+  .side-label {margin-bottom:0}
+}
+@media (max-height:830px) {
+  .side {padding-block:8px; gap:8px}
+  .project-index {padding-block:4px}
+  .session {padding-block:8px; gap:3px}
+}
+
+/* Page */
+.frame {padding:24px var(--margin) 24px; margin-left:var(--rail)}
+.page {width:100%; max-width:var(--limit); margin:0 auto; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap)}
+.page:focus {outline:none}
+.page-title {display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap}
+.page-title .context {font-size:.875rem; color:var(--dim); margin-bottom:2px}
+.page-title h1 {line-height:1.22; font-weight:700; letter-spacing:-.025em; font-size:1.875rem}
+.page-title .btn {gap:10px}
+.page-title>.row {margin-left:auto}
+.page-title .switch {min-width:178px; justify-content:space-between}
+.page-title .writes {font-size:.875rem; color:var(--dim)}
+.page-title .writes:hover {color:var(--accent)}
+.heading {display:flex; align-items:center; min-height:52px; padding:5px var(--pad); border-bottom:1px solid var(--line); gap:10px; flex-wrap:wrap}
+.heading h2 {font-size:1.125rem; letter-spacing:-.01em}
+.heading .btn.icon {margin-right:-10px}
+.split {display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); gap:var(--gap); align-items:stretch}
+.split>:first-child {grid-column:span 6}
+.split>:nth-child(2) {grid-column:span 4}
+.split>* {min-width:0}
+.compact-links {display:none}
+.side-feed {display:none}
+
+/* Thirteen tracks from 1440 px: the project uses ten, the workspace queue and recent events the outer three */
+@media (min-width:1440px) {
+  .page.project-view {grid-template-columns:repeat(13,minmax(0,1fr)); grid-template-rows:auto auto 1fr; align-items:start}
+  .project-view>.page-title {grid-column:1/-1; grid-row:1}
+  .project-view>#needs {grid-column:1/11; grid-row:2}
+  .project-view>.conversation-row {grid-column:1/11; grid-row:3; align-self:stretch}
+  .project-view.chat-open>.conversation-row {grid-row:2/4}
+  .side-feed {display:grid; gap:var(--gap); grid-column:11/-1; grid-row:2/4; position:sticky; top:calc(var(--bar) + var(--gap)); align-self:start; min-width:0; max-height:calc(100dvh - var(--bar) - var(--gap) * 2); overflow:auto; scrollbar-width:thin; border-radius:6px}
+  .side-feed:focus-visible {outline-offset:-2px}
+}
+@media (min-width:1440px) and (min-height:840px) {
+  .side-feed {height:min(calc(100dvh - var(--bar) - var(--gap) * 2),100%); grid-template-rows:auto minmax(0,1fr); overflow:visible}
+}
+@media (min-width:1440px) and (max-width:1599px) {
+  .project-view {--pad:16px}
+}
+@media (min-width:1921px) {
+  .mast {border-inline:1px solid var(--line)}
+  .side {border-left:1px solid var(--line)}
+}
+@media (max-width:1239px) {
+  :root {--margin:20px; --pad:16px}
+}
+@media (max-width:1149px) {
+  :root {--rail:0px}
+  .side {display:none}
+  .mobile.btn {display:inline-flex}
+  .mast {padding-inline:var(--margin); gap:10px}
+  .mast .health {padding-right:12px; gap:14px}
+  .compact-links {display:grid; grid-template-columns:1fr 1.2fr 1fr}
+  .compact-links a {display:flex; justify-content:center; align-items:center; min-height:40px; padding:4px; text-decoration:none; color:var(--dim); font-weight:500; font-size:.875rem}
+  .compact-links a+a {border-left:1px solid var(--line)}
+  .compact-links a:focus-visible {outline-offset:-2px}
+  .compact-links a[aria-current] {color:var(--accent); box-shadow:inset 0 -2px var(--accent)}
+}
+@media (max-width:939px) {
+  :root {--limit:780px}
+  .split {grid-template-columns:minmax(0,1fr)}
+  .split>:is(:first-child,:nth-child(2)) {grid-column:1}
+}
+@media (max-width:740px) {
+  :root {--gap:12px; --pad:14px; --margin:14px}
+  .mast {gap:6px}
+  .mast .health {display:none}
+  .mast .mobile.global {margin-left:auto; font-size:.875rem; padding-inline:6px}
+  .brand {font-size:1.1875rem; gap:6px}
+  .mark {width:20px; height:20px}
+  .frame {padding-block:16px 28px}
+  .page-title {gap:6px}
+  .page-title h1 {font-size:1.5rem}
+  .page-title .context {font-size:.8125rem}
+  .page-title .btn {padding-inline:9px}
+  .page-title .switch {min-width:0; gap:6px}
+  .page-title .writes {display:none}
+  .heading {min-height:48px; padding-block:3px; gap:6px}
+}
+@media (max-width:420px) {
+  .mast .mobile.global .ico {display:none}
+}
+@media (max-width:360px) {
+  :root {--pad:12px; --margin:10px}
+  .mast .mark {display:none}
+}

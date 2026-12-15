@@ -19,6 +19,13 @@ TERMINAL = ("validated", "cancelled")
 GONE = ("exited", "gone", "replaced")
 DONE_WINDOW = 3600
 STREAM_SECTIONS = ("next", "state", "decisions", "facts", "log")
+# events.jsonl kinds shown as a project's recent events (worker reports, state changes, review verdicts, requests);
+# watcher observations, pane bookkeeping and coordinator prompts to workers are left out
+EVENT_KINDS = frozenset(
+    {"task_added", "state", "review", "cancelled", "answer", "request"}
+    | {"running", "ready_for_review", "blocked", "blocked_dialog", "failed", "exited", "idle_no_report"}
+)
+EVENTS_TAIL = 128 * 1024
 
 
 def coord_root() -> Path:
@@ -124,15 +131,51 @@ class Store:
         out = []
         for ledger in sorted((self.home(name) / "streams").glob("*/ledger.md")):
             sections = parse_ledger(ledger.read_text(errors="replace"))
+            decisions = [ln.strip().lstrip("-*").strip() for ln in sections.get("decisions", "").splitlines()]
+            decisions = [d for d in decisions if d]
             out.append(
                 {
                     "name": ledger.parent.name,
                     "next": sections.get("next", ""),
                     "state": sections.get("state", ""),
+                    "decision": decisions[-1][:300] if decisions else "",  # the latest decision, if any
                     "updated": ledger.stat().st_mtime,
                 }
             )
         out.sort(key=lambda s: -s["updated"])
+        return out
+
+    def events(self, name: str, limit: int = 20) -> list[dict]:
+        """The project's latest meaningful events from coord's events.jsonl, newest first (reads only its tail)."""
+        path = self.home(name) / "events.jsonl"
+        try:
+            with open(path, "rb") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, size - EVENTS_TAIL))
+                data = fh.read()
+        except OSError:
+            return []
+        lines = data.split(b"\n")
+        if size > EVENTS_TAIL:
+            lines = lines[1:]  # a partial first line
+        out = []
+        for raw in reversed(lines):
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("kind") not in EVENT_KINDS:
+                continue
+            out.append(
+                {
+                    "ts": ev.get("ts"),
+                    "task": ev.get("task"),
+                    "kind": ev.get("kind"),
+                    "text": str(ev.get("text") or "")[:300],
+                }
+            )
+            if len(out) >= limit:
+                break
         return out
 
     def watcher_alive(self, name: str) -> bool:
@@ -161,13 +204,13 @@ class Store:
         """What needs the user in one project, by the coord-board rules (herdr/coord-board snapshot.py `place`).
 
         Returns dialogs (a coordinator or worker pane at a dialog), blocked and failed tasks, open todos, the count
-        for the sidebar badge, and the number of tasks ready for review.
+        for the sidebar badge, and the numbers of tasks ready for review and of workers running.
         """
         now = time.time() if now is None else now
         reg = self.registry(name)
         tasks = reg.get("tasks", {}) or {}
         dialogs, blocked, failed = [], [], []
-        ready = 0
+        ready = running = 0
         coord = reg.get("coordinator") or {}
         cpane = coord.get("pane_id")
         if panes is not None and cpane and (panes.get(cpane) or {}).get("agent_status") == "blocked":
@@ -192,6 +235,8 @@ class Store:
             }
             if live == "blocked" and state in ("running", "blocked", "ready_for_review"):
                 dialogs.append(entry)
+            elif state == "running" and live not in ("idle", "done", *GONE):
+                running += 1  # working, as the page labels it (not stopped, exited or at a dialog)
             elif state == "blocked":
                 blocked.append(entry)
             elif state == "failed":
@@ -207,6 +252,7 @@ class Store:
             "todos": todos,
             "count": count,
             "ready": ready,
+            "running": running,
         }
 
     def pane_roles(self) -> dict[str, dict]:
