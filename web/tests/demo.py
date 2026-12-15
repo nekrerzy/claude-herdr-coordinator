@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Run the UI on fake data: a fake Herdr socket, a fake `coord` and a fixture coord root in a temp folder.
+"""Run the UI on fake data: the design's neutral sample (payments-api among eight projects) behind a fake Herdr
+socket and a fake `coord`, in a temp folder.
 
-    python3 web/tests/demo.py [--port 24302]
+    python3 web/tests/demo.py [--port 24302] [--history 150] [--chatter] [--markdown]
 
 Nothing real is read or touched (no Herdr, no coord state, no transcripts), so it is safe to click everything.
 The fake Herdr accepts input and the fake coord logs the commands it would have run (see the printed folder).
+--markdown ends the chat with every Markdown element; --history prepends old exchanges to the payments-api chat
+(with small read windows, so paging can be tried);
+--chatter appends a live coordinator message every 6 s.
 """
 
 from __future__ import annotations
@@ -22,13 +26,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
-from fakes import FakeHerdr, jl, make_world  # noqa: E402
+from demo_world import make_demo_world  # noqa: E402
+from fakes import FakeHerdr, jl  # noqa: E402
 
 from coord_web import transcript  # noqa: E402
 from coord_web.app import Config  # noqa: E402
 from coord_web.server import build  # noqa: E402
 
-RICH = """## Status of **web-ui-v1**
+RICH = """## Markdown check: **every element**
 
 | Task | State | Notes |
 |---|---|---|
@@ -95,23 +100,30 @@ def history(n: int) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=int(os.environ.get("COORD_PORT_BASE") or 24300) + 2)
+    ap.add_argument("--history", type=int, default=0, help="old exchanges before the sample conversation")
+    ap.add_argument("--chatter", action="store_true", help="a live coordinator message every 6 s")
+    ap.add_argument("--markdown", action="store_true", help="end the chat with a message using every Markdown element")
     args = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="coord-web-demo-"))
     for k in ("COORD_ROLE", "COORD_TASK", "COORD_HOME", "HERDR_WORKSPACE_ID"):
         os.environ.pop(k, None)
-    world = make_world(tmp, lambda k, v: os.environ.__setitem__(k, v))
-    # a long history before the fixture rows, and small windows, so "load older" is easy to try
-    world.transcript.write_text(jl(*history(150)) + world.transcript.read_text())
-    with open(world.transcript, "a") as fh:
-        fh.write(jl({"type": "assistant", "uuid": "rich", "message": {"content": [{"type": "text", "text": RICH}]}}))
-    transcript.TAIL_BYTES, transcript.PAGE_BYTES = 12_000, 15_000
+    world = make_demo_world(tmp, lambda k, v: os.environ.__setitem__(k, v))
+    if args.history:
+        world["transcript"].write_text(jl(*history(args.history)) + world["transcript"].read_text())
+        transcript.TAIL_BYTES, transcript.PAGE_BYTES = 12_000, 15_000
+    if args.markdown:
+        with open(world["transcript"], "a") as fh:
+            rich = {"type": "assistant", "uuid": "rich", "message": {"content": [{"type": "text", "text": RICH}]}}
+            fh.write(jl(rich))
     herdr = FakeHerdr()
+    herdr.panes = world["panes"]
+    herdr.screens = world["screens"]
     cfg = Config(
-        root=tmp / "coord",
+        root=world["root"],
         socket=herdr.address,
-        claude_projects=tmp / "claude" / "projects",
-        coord_bin=str(tmp / "bin" / "coord"),
-        coordinator_bin=str(tmp / "bin" / "coord-coordinator"),
+        claude_projects=world["claude"],
+        coord_bin=str(world["bindir"] / "coord"),
+        coordinator_bin=str(world["bindir"] / "coord-coordinator"),
         port=args.port,
         herdr_bin="/bin/false",  # observe is not faked: the terminal falls back to poll mode
     )
@@ -123,22 +135,12 @@ def main() -> None:
         while True:
             time.sleep(6)
             n += 1
-            with open(world.transcript, "a") as fh:
-                fh.write(
-                    jl(
-                        {
-                            "type": "assistant",
-                            "uuid": f"demo-{n}",
-                            "message": {
-                                "content": [
-                                    {"type": "text", "text": f"Live update {n}: still **working**, see `step {n}`."}
-                                ]
-                            },
-                        }
-                    )
-                )
+            item = {"type": "text", "text": f"Live update {n}: still **working**, see `step {n}`."}
+            with open(world["transcript"], "a") as fh:
+                fh.write(jl({"type": "assistant", "uuid": f"demo-{n}", "message": {"content": [item]}}))
 
-    threading.Thread(target=chatter, daemon=True).start()
+    if args.chatter:
+        threading.Thread(target=chatter, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
