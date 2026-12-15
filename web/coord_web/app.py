@@ -23,7 +23,7 @@ from pathlib import Path
 from .audit import Audit, clip
 from .herdr import ALLOWED_KEYS, Herdr, HerdrError, keys_for_option, parse_dialog, split_input
 from .state import ID_RE, NAME_RE, TERMINAL, Store, read_json, ts_of
-from .transcript import TranscriptReader, find_transcript
+from .transcript import TranscriptReader, find_transcript, read_before
 
 REPO_DIR = Path(__file__).resolve().parents[2]  # the coord toolkit checkout this UI ships in
 MSG_MAX = 8000  # chars of one chat message
@@ -193,6 +193,18 @@ class App:
             reader.read_new()
             info.update(reader.info())
         return info
+
+    def chat_older(self, name: str, session: str, before: int) -> dict:
+        """An older page of the coordinator's chat, ending at byte `before` of its current transcript."""
+        self.store.check_project(name)
+        sid = (self.store.registry(name).get("coordinator") or {}).get("session_id")
+        if not session or session != sid:
+            raise Refused("the coordinator's session changed: reload the chat", 409)
+        path = find_transcript(self.cfg.claude_projects, sid)
+        if not path:
+            raise Refused("no transcript for the coordinator's session", 404)
+        items, start = read_before(path, before)
+        return {"items": items, "start": start}
 
     def status_rows(self, name: str, max_age: float = 8.0) -> list[dict]:
         """`coord status --json --no-sync` for one project: its active tasks (read-only: --no-sync never writes)."""

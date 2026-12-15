@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>render.js sanitising</title></head>
+<body>
+<!-- Loaded by test_frontend.py in headless Chromium from file://: runs each case through CoordRender.renderMarkdown
+     inside the live document and writes the findings as JSON into #out. -->
+<div id="stage"></div>
+<pre id="out">pending</pre>
+<script src="../../coord_web/static/vendor/marked-18.4.1.umd.js"></script>
+<script src="../../coord_web/static/vendor/purify-3.5.1.min.js"></script>
+<script src="../../coord_web/static/render.js"></script>
+<script>
+"use strict";
+window.__pwned = 0;
+const CASES = {
+  script: "hello <script>window.__pwned = 1<\/script> world",
+  script_block: "<script>\nwindow.__pwned = 2\n<\/script>",
+  onerror: 'look <img src="x" onerror="window.__pwned = 3"> here',
+  onerror_block: '<img src=x onerror="window.__pwned=4">',
+  svg: '<svg onload="window.__pwned=5"><circle r="1"/></svg>',
+  iframe: '<iframe src="javascript:window.__pwned=6"></iframe>',
+  js_link: "[click](javascript:window.__pwned=7)",
+  js_link_case: "[click](JaVaScRiPt:window.__pwned=8)",
+  js_link_entity: "[click](&#106;avascript:window.__pwned=9)",
+  js_ref_link: "[click][r]\n\n[r]: javascript:window.__pwned=10",
+  data_link: "[click](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)",
+  raw_anchor: '<a href="https://example.com" onclick="window.__pwned=11">x</a>',
+  image: "![a cat](https://evil.example/cat.png)",
+  image_js: "![x](javascript:window.__pwned=12)",
+  autolink: "see https://example.com/a/very/long/path?q=1",
+  link: "[docs](https://example.com/docs \"title\")",
+  fence: "```bash\necho '<script>window.__pwned=13<\/script>'\n```",
+  fence_nolang: "```\nplain <b>text</b>\n```",
+  table: "| a | b |\n|---|---|\n| 1 | <img src=x onerror=window.__pwned=14> |",
+  tasks: "- [x] done\n- [ ] todo",
+  inline_code: "run `rm -rf <dir>` now",
+  heading: "# Title\n\ntext",
+  style_attr: '<p style="background:url(javascript:window.__pwned=15)">x</p>',
+  relative: "[home](/api/project/alpha) and [frag](#x)",
+  form: '<form action="https://evil.example"><input name="q"><button>go</button></form>',
+};
+const out = {};
+for (const [name, md] of Object.entries(CASES)) {
+  const box = document.createElement("div");
+  box.className = name;
+  box.append(CoordRender.renderMarkdown(md, { breaks: false }));
+  document.getElementById("stage").append(box);
+  const all = [...box.querySelectorAll("*")];
+  out[name] = {
+    html: box.innerHTML,
+    text: box.textContent,
+    tags: [...new Set(all.map((e) => e.tagName.toLowerCase()))].sort(),
+    on_attrs: all.flatMap((e) => [...e.attributes].map((a) => a.name)).filter((n) => n.startsWith("on") || n === "style" || n === "src"),
+    hrefs: [...box.querySelectorAll("[href]")].map((a) => a.getAttribute("href")),
+    links: [...box.querySelectorAll("a[href]")].map((a) => ({ target: a.getAttribute("target"), rel: a.getAttribute("rel") })),
+    checkboxes: [...box.querySelectorAll("input")].map((i) => ({ type: i.type, disabled: i.disabled })),
+    code_label: (box.querySelector(".codeblock-head span") || {}).textContent || null,
+    in_table_wrap: !!box.querySelector(".table-wrap > table"),
+  };
+}
+setTimeout(() => {
+  out.__pwned = window.__pwned;
+  document.getElementById("out").textContent = JSON.stringify(out);
+}, 300);
+</script>
+</body></html>

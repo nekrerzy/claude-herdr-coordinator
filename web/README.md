@@ -43,8 +43,12 @@ Options: `--port N` (or `COORD_WEB_PORT`), `--socket PATH` (default `HERDR_SOCKE
 - The startup token works once at `/login`; it is exchanged for a separate random session secret in an
   `HttpOnly; SameSite=Strict` cookie. Every other path, the page and its files included, checks that cookie.
 - POSTs need `Content-Type: application/json`, `X-Coord-Web: 1` and a same-origin `Origin`.
-- CSP: scripts only from this server, no inline script, no framing. xterm.js 6.0.0 and addon-fit 0.11.0 are
-  vendored in `coord_web/static/vendor/` (MIT, licenses alongside); nothing loads from a CDN.
+- CSP: scripts only from this server, no inline script, no framing. xterm.js 6.0.0 and addon-fit 0.11.0,
+  marked 18.4.1, DOMPurify 3.5.1 and highlight.js 11.12.0 (core plus a few languages) are vendored in
+  `coord_web/static/vendor/` with their licenses; nothing loads from a CDN.
+- Chat Markdown (`static/render.js`): every render goes through DOMPurify with a tag/attribute allowlist. Raw
+  HTML in transcript text is shown as text, links keep only http(s)/mailto targets and open in a new tab with
+  `rel="noopener noreferrer"`, and images become links.
 - Input (chat, terminal, dialog keys) goes only to panes that are a coordinator or an unfinished task's worker in
   some project's `registry.json`. Named keys are limited to ↑ ↓ ← → Enter Esc Tab Shift-Tab Backspace Ctrl-C.
 - Every input and every command the UI runs is appended to `<root>/web-audit.jsonl` (mode 0600). Text longer than
@@ -58,6 +62,8 @@ Options: `--port N` (or `COORD_WEB_PORT`), `--socket PATH` (default `HERDR_SOCKE
 
 ```
 uv run pytest -q web/tests     # fake Herdr socket, fake coord, fixture transcripts; nothing real is touched
+                               # (Markdown sanitising runs in headless Chromium, the chat list logic in Node;
+                               #  both skip when the binary is missing)
 ruff check web/                # web/ruff.toml (the repo's root config only lints bin/coord and tests/)
 python3 web/tests/demo.py      # the UI on fake data, safe to click everything
 ```

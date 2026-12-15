@@ -205,6 +205,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.OK, self._panes())
             if len(route) == 2 and route[0] == "project":
                 return self._send(HTTPStatus.OK, self.app.project_view(route[1]))
+            if len(route) == 4 and route[0] == "project" and route[2:] == ["chat", "older"]:
+                return self._send(
+                    HTTPStatus.OK, self.app.chat_older(route[1], q.get("session", ""), int(q.get("before") or 0))
+                )
             if len(route) == 3 and route[0] == "project" and route[2] == "chat":
                 return self._chat_stream(route[1])
             if len(route) == 4 and route[0] == "project" and route[2] == "stream":
@@ -319,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
                     path = find_transcript(app.cfg.claude_projects, sid)
                     if path:
                         reader, session = TranscriptReader(path), sid
-                        self._sse("reset", {"session_id": sid})
+                        self._sse("reset", {"session_id": sid, "start": reader.start})
                     else:
                         reader, session = None, sid
                 items = reader.read_new() if reader else []

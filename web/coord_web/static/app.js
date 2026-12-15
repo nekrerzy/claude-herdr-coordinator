@@ -181,84 +181,178 @@ function pageProject(name) {
 }
 
 // ---- chat
-function mdBlock(text) {
-  // A tiny, safe subset of Markdown: ``` fences, `code`, **bold**, paragraphs. Builds nodes, never HTML.
-  const out = [];
-  const parts = text.split(/```[^\n]*\n?/);
-  parts.forEach((part, i) => {
-    if (i % 2 === 1) { out.push(h("pre", {}, part.replace(/\n$/, ""))); return; }
-    for (const para of part.split(/\n{2,}/)) {
-      if (!para.trim()) continue;
-      const p = h("p");
-      for (const tok of para.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
-        if (!tok) continue;
-        if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) p.append(h("code", {}, tok.slice(1, -1)));
-        else if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) p.append(h("b", {}, tok.slice(2, -2)));
-        else p.append(tok);
-      }
-      out.push(p);
-    }
-  });
+// The chat list only ever grows: live items are appended at the bottom, older pages are put on top with the view
+// anchored, and nothing is re-rendered on refresh. Markdown goes through CoordRender (marked + DOMPurify).
+function md(text, breaks) {
+  const R = window.CoordRender;
+  if (!R) return h("p", { class: "pre" }, text);
+  try { return R.renderMarkdown(text, { breaks }); } catch (e) { console.warn(e); return h("p", { class: "pre" }, text); }
+}
+
+function codeOf(text, lang, label) {
+  const R = window.CoordRender;
+  return R ? R.codeBlock(text, lang, { label }) : h("pre", {}, text);
+}
+
+function toolBodyContent(rec) {
+  const it = rec.item;
+  const out = [h("div", { class: "lbl" }, it.name)];
+  out.push(it.command ? codeOf(it.command, "bash", "bash") : codeOf(it.input || "{}", "json", "input"));
+  if (rec.result) {
+    const r = rec.result;
+    let text = r.text || "(empty)", lang = "", label = r.error ? "error" : "result";
+    try { const v = JSON.parse(text); if (v && typeof v === "object") { text = JSON.stringify(v, null, 2); lang = "json"; } } catch (_) { /* plain text */ }
+    out.push(codeOf(text, lang, label));
+  } else {
+    out.push(h("div", { class: "small muted" }, "no result yet"));
+  }
   return out;
 }
 
 function chatPanel(name) {
-  const msgs = h("div", { class: "msgs", "aria-live": "polite" });
+  const C = window.CoordChat;
+  const log = new C.ChatLog();
+  const top = h("div", { class: "msgs-top" });
+  const list = h("div", { class: "msgs-list" });
+  const msgs = h("div", { class: "msgs", role: "log", "aria-label": "Conversation" }, top, list);
+  const pill = h("button", { type: "button", class: "newpill hidden" }, "New messages ↓");
   const status = h("div", { class: "chat-status" }, "Connecting…");
-  const ta = h("textarea", { id: "msg", rows: "2", placeholder: "Ask the coordinator…" });
+  const ta = h("textarea", { id: "msg", rows: "1", placeholder: "Ask the coordinator…" });
   const send = h("button", { type: "button", class: "btn-primary" }, "Send");
-  const el = h("section", { class: "chat", "aria-label": "Chat with the coordinator" }, msgs, status,
+  const hint = h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter new line");
+  const el = h("section", { class: "chat", "aria-label": "Chat with the coordinator" },
+    h("div", { class: "chat-body" }, msgs, pill), status,
     h("form", { class: "composer", onsubmit: (e) => e.preventDefault() },
-      h("label", { for: "msg", class: "sr" }, "Message the coordinator"), ta, send));
-  const tools = new Map(); // tool_use_id -> {chip, body, item}
-  let lastChips = null, count = 0, coordStatus = null;
+      h("label", { for: "msg", class: "sr" }, "Message the coordinator"),
+      h("div", { class: "composer-in" }, ta, hint), send));
+  const tools = new Map(); // tool_use_id -> {item, chip, body, result, rendered}
+  const tail = { run: null }; // the chip row new tool calls join at the bottom
+  let stuck = true, unseen = 0, loadingOlder = false, coordStatus = null;
 
-  const nearBottom = () => msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
-  function add(item) {
-    if (item.kind === "tool") {
-      if (!lastChips) { // one group per run of tool calls: the chips, then their expanded bodies in call order
-        lastChips = { row: h("div", { class: "chips" }), bodies: h("div", { class: "col", style: "align-self:stretch" }) };
-        msgs.append(lastChips.row, lastChips.bodies);
-      }
-      const chip = h("button", { type: "button", class: "chip", title: item.summary || item.name }, `${item.name}${item.summary ? " · " + item.summary : ""}`);
-      const body = h("div", { class: "tool-body hidden" }, h("div", { class: "lbl" }, item.name), h("pre", {}, item.input));
-      chip.onclick = () => { body.classList.toggle("hidden"); chip.classList.toggle("open"); };
-      tools.set(item.id, { chip, body, result: null });
-      lastChips.row.append(chip);
-      lastChips.bodies.append(body);
-      return;
+  // ---- building
+  function addTool(it, state, target) {
+    if (!state.run) {
+      state.run = { row: h("div", { class: "chips" }), bodies: h("div", { class: "tool-bodies" }) };
+      target.append(state.run.row, state.run.bodies);
     }
-    if (item.kind === "result") {
-      const rec = tools.get(item.tool_use_id);
-      if (rec && !rec.result) {
-        rec.result = true;
-        if (item.error) rec.chip.classList.add("err");
-        rec.body.append(h("div", { class: "lbl" }, item.error ? "error" : "result"), h("pre", {}, item.text || "(empty)"));
-      }
-      return;
-    }
-    lastChips = null;
-    if (item.kind === "user") msgs.append(h("div", { class: "bubble-user" }, item.text));
-    else if (item.kind === "assistant") msgs.append(h("div", { class: "bubble-ai" }, mdBlock(item.text)));
-    else if (item.kind === "event") msgs.append(h("div", { class: "event" }, item.text + (item.ts ? ` · ${new Date(item.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "")));
-    count++;
+    const chip = h("button", { type: "button", class: "chip", title: it.summary || it.name, "aria-expanded": "false" },
+      `${it.name}${it.summary ? " · " + it.summary : ""}`);
+    const body = h("div", { class: "tool-body hidden" });
+    const rec = { item: it, chip, body, result: null, rendered: false };
+    chip.onclick = () => {
+      const open = body.classList.toggle("hidden") === false;
+      chip.classList.toggle("open", open);
+      chip.setAttribute("aria-expanded", String(open));
+      if (open && !rec.rendered) { body.replaceChildren(...toolBodyContent(rec)); rec.rendered = true; }
+    };
+    tools.set(it.id, rec);
+    state.run.row.append(chip);
+    state.run.bodies.append(body);
+    const early = log.claim(it.id);
+    if (early) attachResult(rec, early);
   }
-  function trim() {
-    while (msgs.childElementCount > 800) msgs.firstElementChild.remove();
+  function attachResult(rec, r) {
+    if (rec.result) return;
+    rec.result = r;
+    if (r.error) rec.chip.classList.add("err");
+    if (rec.rendered) rec.body.replaceChildren(...toolBodyContent(rec)); // update in place
+  }
+  function render(items, state, target) {
+    let shown = 0;
+    for (const it of items) {
+      if (it.kind === "tool") { addTool(it, state, target); continue; }
+      if (it.kind === "result") {
+        const rec = tools.get(it.tool_use_id);
+        if (log.park(it, !!rec)) attachResult(rec, it);
+        continue;
+      }
+      state.run = null;
+      if (it.kind === "user") target.append(h("div", { class: "bubble-user md" }, md(it.text, true)));
+      else if (it.kind === "assistant") target.append(h("div", { class: "bubble-ai md" }, md(it.text, false)));
+      else if (it.kind === "event") target.append(h("div", { class: "event" }, it.text + (it.ts ? ` · ${new Date(it.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "")));
+      else continue;
+      shown++;
+    }
+    return shown;
   }
 
+  // ---- scrolling
+  const toBottom = () => { msgs.scrollTop = msgs.scrollHeight; };
+  const hidePill = () => { unseen = 0; pill.classList.add("hidden"); };
+  function updateTop() {
+    top.replaceChildren();
+    if (loadingOlder) top.append(h("span", { class: "spin" }, "Loading older messages…"));
+    else if (log.hasOlder()) top.append(h("button", { type: "button", class: "btn-link", onclick: () => loadOlder() }, "Load older messages"));
+    else if (log.start === 0) top.append("Beginning of the conversation");
+  }
+  msgs.addEventListener("scroll", () => {
+    stuck = C.atBottom(msgs.scrollTop, msgs.scrollHeight, msgs.clientHeight);
+    if (stuck) hidePill();
+    if (msgs.scrollTop < 150) loadOlder();
+  });
+  pill.onclick = () => { stuck = true; toBottom(); hidePill(); };
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => { if (stuck) toBottom(); });
+    ro.observe(msgs);
+    ro.observe(list);
+  }
+
+  async function loadOlder() {
+    if (loadingOlder || !log.hasOlder()) return;
+    loadingOlder = true;
+    updateTop();
+    let ok = false;
+    try {
+      const d = await api(`/api/project/${enc(name)}/chat/older?session=${enc(log.session)}&before=${log.start}`);
+      const frag = document.createDocumentFragment();
+      render(log.fresh(d.items), { run: null }, frag);
+      const oldTop = msgs.scrollTop, oldHeight = msgs.scrollHeight;
+      list.prepend(frag);
+      msgs.scrollTop = C.anchoredTop(oldTop, oldHeight, msgs.scrollHeight);
+      log.start = d.start;
+      ok = true;
+    } catch (e) {
+      toast(`Older messages: ${e.message}`, true);
+    } finally {
+      loadingOlder = false;
+      updateTop();
+    }
+    // still at the top (an empty page, or a short view): keep going while there is more
+    if (ok && log.hasOlder() && msgs.scrollTop < 150) setTimeout(loadOlder, 50);
+  }
+
+  // ---- live stream
   const es = new EventSource(`/api/project/${enc(name)}/chat`);
-  es.addEventListener("reset", () => { msgs.replaceChildren(); tools.clear(); lastChips = null; count = 0; });
+  es.addEventListener("reset", (e) => {
+    const d = JSON.parse(e.data);
+    if (d.session_id === log.session) return; // a reconnect: keep the list; ids filter the repeat
+    list.replaceChildren(); tools.clear(); tail.run = null;
+    log.reset(d.session_id, d.start);
+    stuck = true; hidePill(); updateTop();
+  });
   es.addEventListener("items", (e) => {
     const d = JSON.parse(e.data);
-    const stick = nearBottom() || count === 0;
-    d.items.forEach(add);
-    trim();
-    if (stick) msgs.scrollTop = msgs.scrollHeight;
+    const fresh = log.fresh(d.items);
+    if (!fresh.length) return;
+    const wasStuck = stuck;
+    const shown = render(fresh, tail, list);
+    if (wasStuck) toBottom();
+    else if (shown) { unseen += shown; pill.textContent = `${unseen} new message${unseen === 1 ? "" : "s"} ↓`; pill.classList.remove("hidden"); }
+    if (log.hasOlder() && msgs.scrollHeight <= msgs.clientHeight + 10) loadOlder(); // fill a short view
   });
   es.addEventListener("status", (e) => setStatus(JSON.parse(e.data).status));
-  es.onerror = () => { status.className = "chat-status"; status.textContent = "Reconnecting to the transcript…"; };
+  es.onerror = () => { status.className = "chat-status"; status.textContent = "Reconnecting to the transcript…"; coordStatus = null; };
 
+  // ---- composer
+  const PLACEHOLDER = "Ask the coordinator…";
+  function grow() {
+    ta.style.height = "auto";
+    const cs = getComputedStyle(ta);
+    const max = 8 * parseFloat(cs.lineHeight) + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + 2;
+    ta.style.height = `${Math.min(ta.scrollHeight + 2, max)}px`;
+    ta.style.overflowY = ta.scrollHeight + 2 > max ? "auto" : "hidden";
+  }
+  ta.addEventListener("input", grow);
   function setStatus(s) {
     if (s === coordStatus) return;
     coordStatus = s;
@@ -267,6 +361,9 @@ function chatPanel(name) {
     const dialog = s === "blocked";
     ta.disabled = dialog || s === "not running";
     send.disabled = ta.disabled;
+    ta.placeholder = dialog ? "The coordinator is at a dialog: answer it under Needs you first."
+      : s === "not running" ? "The coordinator is not running: start it to chat." : PLACEHOLDER;
+    hint.textContent = ta.disabled ? "Sending is off until then" : "Enter sends · Shift+Enter new line";
     if (s === "working") { status.classList.add("busy"); status.append("The coordinator is working… a message you send now is queued."); }
     else if (dialog) { status.classList.add("dialog"); status.append("The coordinator is at a dialog: answer it under Needs you."); }
     else if (s === "not running") {
@@ -282,9 +379,9 @@ function chatPanel(name) {
   }
   async function doSend() {
     const text = ta.value.trim();
-    if (!text) return;
+    if (!text || ta.disabled) return;
     send.disabled = true;
-    try { await api(`/api/project/${enc(name)}/send`, { text }); ta.value = ""; }
+    try { await api(`/api/project/${enc(name)}/send`, { text }); ta.value = ""; grow(); stuck = true; toBottom(); hidePill(); }
     catch (e) { toast(e.message, true); }
     finally { send.disabled = ta.disabled; ta.focus(); }
   }

@@ -10,6 +10,7 @@ The fake Herdr accepts input and the fake coord logs the commands it would have 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -23,8 +24,72 @@ sys.path.insert(0, str(HERE))
 
 from fakes import FakeHerdr, jl, make_world  # noqa: E402
 
+from coord_web import transcript  # noqa: E402
 from coord_web.app import Config  # noqa: E402
 from coord_web.server import build  # noqa: E402
+
+RICH = """## Status of **web-ui-v1**
+
+| Task | State | Notes |
+|---|---|---|
+| web-ui-v1 | `validated` | chat follow-up running in `/home/x/.coord-worktrees/ai-pro/web-ui-v1/web/coord_web/static` |
+| docs | planned | — |
+
+- [x] Markdown rendering
+- [ ] Scroll behaviour
+
+```bash
+uv run pytest -q web/tests && ruff check web/
+```
+
+```python
+def hello(name: str) -> str:
+    return f"hi {name}"
+```
+
+```hcl
+resource "azurerm_resource_group" "rg" {
+  name     = "rg-${var.env}"
+  location = "eastus2"
+}
+```
+
+See https://example.com/a/very/long/url/that/should/wrap/inside/the/bubble/without/overflowing/anything?x=1 and
+[a doc](https://example.com/docs). Untrusted text stays inert: <script>alert(1)</script>
+<img src=x onerror=alert(2)> [bad](javascript:alert(3)) ![remote](https://example.com/cat.png)
+
+> A quote with `inline code`.
+"""
+
+
+def history(n: int) -> list[dict]:
+    rows = []
+    for i in range(n):
+        rows.append({"type": "user", "uuid": f"h-u{i}", "message": {"content": f"Old question {i}: what is next?"}})
+        rows.append(
+            {
+                "type": "assistant",
+                "uuid": f"h-a{i}",
+                "message": {
+                    "content": [
+                        {"type": "text", "text": f"Old answer {i}. Checked *the ledger*; nothing new."},
+                        {"type": "tool_use", "id": f"h-t{i}", "name": "Bash", "input": {"command": f"coord show t{i}"}},
+                    ]
+                },
+            }
+        )
+        rows.append(
+            {
+                "type": "user",
+                "uuid": f"h-r{i}",
+                "message": {
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": f"h-t{i}", "content": json.dumps({"task": f"t{i}"})}
+                    ]
+                },
+            }
+        )
+    return rows
 
 
 def main() -> None:
@@ -35,6 +100,11 @@ def main() -> None:
     for k in ("COORD_ROLE", "COORD_TASK", "COORD_HOME", "HERDR_WORKSPACE_ID"):
         os.environ.pop(k, None)
     world = make_world(tmp, lambda k, v: os.environ.__setitem__(k, v))
+    # a long history before the fixture rows, and small windows, so "load older" is easy to try
+    world.transcript.write_text(jl(*history(150)) + world.transcript.read_text())
+    with open(world.transcript, "a") as fh:
+        fh.write(jl({"type": "assistant", "uuid": "rich", "message": {"content": [{"type": "text", "text": RICH}]}}))
+    transcript.TAIL_BYTES, transcript.PAGE_BYTES = 12_000, 15_000
     herdr = FakeHerdr()
     cfg = Config(
         root=tmp / "coord",
@@ -59,7 +129,11 @@ def main() -> None:
                         {
                             "type": "assistant",
                             "uuid": f"demo-{n}",
-                            "message": {"content": [{"type": "text", "text": f"Live update {n}: still working."}]},
+                            "message": {
+                                "content": [
+                                    {"type": "text", "text": f"Live update {n}: still **working**, see `step {n}`."}
+                                ]
+                            },
                         }
                     )
                 )

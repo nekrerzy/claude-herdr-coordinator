@@ -21,6 +21,7 @@ from pathlib import Path
 INPUT_MAX = 4000  # chars of a tool's input JSON kept for the expanded chip
 RESULT_MAX = 2000  # chars of a tool result kept
 TAIL_BYTES = 1_500_000  # initial load: only the transcript's tail
+PAGE_BYTES = 500_000  # one older page, loaded when the user scrolls to the top
 _TAG = re.compile(r"^\s*<([a-z][a-z0-9-]*)>")
 _CMD = re.compile(r"<command-name>(.*?)</command-name>.*?(?:<command-args>(.*?)</command-args>)?", re.S)
 SKIP_TAGS = {"local-command-caveat", "local-command-stdout", "local-command-stderr", "system-reminder"}
@@ -141,7 +142,12 @@ def entry_items(entry: dict) -> list[dict]:
                     "ts": ts,
                     "name": str(block.get("name") or "tool"),
                     "summary": tool_summary(str(block.get("name")), inp),
-                    "input": _clip(json.dumps(inp, indent=1, ensure_ascii=False), INPUT_MAX),
+                    "input": _clip(json.dumps(inp, indent=2, ensure_ascii=False), INPUT_MAX),
+                    **(
+                        {"command": _clip(inp["command"], INPUT_MAX)}
+                        if isinstance(inp, dict) and isinstance(inp.get("command"), str)
+                        else {}
+                    ),
                 }
             )
         elif btype == "tool_result" and kind == "user":
@@ -158,32 +164,86 @@ def entry_items(entry: dict) -> list[dict]:
     return out
 
 
+def line_start(path: Path, tail_bytes: int, end: int | None = None) -> int:
+    """The first line boundary at or after `end - tail_bytes` (end: the file size by default)."""
+    try:
+        with open(path, "rb") as fh:
+            if end is None:
+                end = fh.seek(0, os.SEEK_END)
+            start = max(0, end - tail_bytes)
+            if start == 0:
+                return 0
+            fh.seek(start - 1)
+            if fh.read(1) == b"\n":
+                return start
+            fh.readline()  # drop the partial line the window starts in
+            return min(fh.tell(), end)
+    except OSError:
+        return 0
+
+
+def _prev_line_start(path: Path, end: int, chunk: int = 65536) -> int:
+    """The start of the line that ends at byte `end` (a line boundary)."""
+    with open(path, "rb") as fh:
+        pos = end - 1  # skip the newline that ends the line
+        while pos > 0:
+            lo = max(0, pos - chunk)
+            fh.seek(lo)
+            i = fh.read(pos - lo).rfind(b"\n")
+            if i >= 0:
+                return lo + i + 1
+            pos = lo
+    return 0
+
+
+def parse_lines(data: bytes) -> list[dict]:
+    items: list[dict] = []
+    for raw in data.splitlines():
+        if not raw.strip():
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        items.extend(entry_items(entry))
+    return items
+
+
+def read_before(path: Path, end: int, max_bytes: int | None = None) -> tuple[list[dict], int]:
+    """An older page: the items of the complete lines in [start, end), where start is a line boundary about
+    max_bytes before end. Returns (items, start); start 0 means the beginning of the transcript."""
+    max_bytes = PAGE_BYTES if max_bytes is None else max_bytes
+    end = max(0, int(end))
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return [], 0
+    end = min(end, size)
+    start = line_start(path, max_bytes, end)
+    if start >= end > 0:  # one line longer than a page: take that whole line, so paging always moves back
+        start = _prev_line_start(path, end)
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        data = fh.read(end - start)
+    return parse_lines(data), start
+
+
 class TranscriptReader:
     """Incremental reader of one transcript: complete lines only, plus the model/effort/context coord computes."""
 
-    def __init__(self, path: Path, tail_bytes: int = TAIL_BYTES) -> None:
+    def __init__(self, path: Path, tail_bytes: int | None = None) -> None:
+        tail_bytes = TAIL_BYTES if tail_bytes is None else tail_bytes
         self.path = path
-        self.pos = 0
         self.model: str | None = None
         self.effort: str | None = None
         self.context: dict | None = None
-        try:
-            size = path.stat().st_size
-        except OSError:
-            size = 0
-        self._start = max(0, size - tail_bytes)
-        self._first = True
+        self.start = line_start(path, tail_bytes)  # first byte of the window; older pages end here
+        self.pos = self.start
 
     def read_new(self) -> list[dict]:
-        """Items from lines completed since the last call (the first call starts at the tail)."""
+        """Items from lines completed since the last call (the first call reads the tail window)."""
         try:
             with open(self.path, "rb") as fh:
-                if self._first:
-                    fh.seek(self._start)
-                    if self._start:
-                        fh.readline()  # drop the partial line the tail starts in
-                    self.pos = fh.tell()
-                    self._first = False
                 fh.seek(self.pos)
                 data = fh.read()
         except OSError:
