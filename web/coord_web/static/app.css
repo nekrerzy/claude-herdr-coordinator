@@ -169,3 +169,5 @@ table.t tbody tr { cursor: pointer; } table.t tbody tr:hover, table.t tbody tr.s
   .page { padding: 16px; }
   .top { padding: 10px 16px; gap: 10px; }
 }
+.page-side { min-width: 0; }
+.page-side .mono, .aside .mono { overflow-wrap: anywhere; }
