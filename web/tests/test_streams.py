@@ -107,3 +107,30 @@ def test_term_poll_ends_when_the_pane_closes(server, herdr):
     threading.Thread(target=close_later, daemon=True).start()
     events = sse(server, "/api/term?pane=w1:p1&mode=poll", want=3)
     assert events[-1][0] == "end" and "pane_not_found" in events[-1][1]["reason"]
+
+
+def test_closing_an_idle_observe_terminal_stops_the_subprocess(server, world, monkeypatch):
+    """A quiet pane sends no bytes; keepalives must reveal the closed socket so observe is terminated."""
+    import os
+
+    import coord_web.server as srvmod
+
+    monkeypatch.setattr(srvmod, "OBSERVE_IDLE_S", 0.2)
+    payload = base64.b64encode(b"hi").decode()
+    pidfile = world.tmp / "observe.pid"
+    fake = world.bindir / "herdr"
+    fake.write_text(f'#!/bin/sh\necho $$ > {pidfile}\necho \'{{"bytes": "{payload}"}}\'\nexec sleep 60\n')
+    fake.chmod(0o755)
+    events = sse(server, "/api/term?pane=w1:p2&mode=observe", want=3)  # closes the connection after 3 events
+    assert events[2][0] == "bytes"
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        raise AssertionError("observe subprocess still running after the browser closed the stream")

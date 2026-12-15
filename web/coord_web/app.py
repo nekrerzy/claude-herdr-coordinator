@@ -402,9 +402,17 @@ class App:
             raise Refused("todo number must be a positive integer")
         return self._result(self.coord(["todo", "done", str(n)], name))
 
+    def default_project(self, project: str | None) -> str | None:
+        """The project a command runs as: the one given if it exists, else the first project (None without any).
+
+        `coord repo add` without a project writes the legacy root registry instead of the shared repo index."""
+        names = self.store.project_names()
+        if project and project in names:
+            return project
+        return names[0] if names else None
+
     def repo_register(self, project: str | None, name: str, path: str, kind: str, shared: list) -> dict:
-        if project:
-            self.store.check_project(project)
+        project = self.default_project(project)
         if not ID_RE.match(name or ""):
             raise Refused("repo name: [a-z0-9][a-z0-9-], max 48 chars")
         if kind not in ("repo", "monorepo"):
@@ -442,7 +450,7 @@ class App:
 
     def _start(self, name: str, args: list[str]) -> dict:
         self._refuse_own_workspace(name)
-        env = {k: v for k, v in os.environ.items() if k not in ("COORD_ROLE", "COORD_TASK")}
+        env = self.coord_env(None)  # same root as every coord call (matters with --root); no project, role or task
         r = self.run([self.cfg.coordinator_bin, *args], ["coord-coordinator", *args], env=env, timeout=60)
         return self._result(r)
 
@@ -475,11 +483,7 @@ class App:
         checks: list[dict] = []
         mode = body.get("mode") if body.get("mode") in ("new", "existing") else "new"
         name = str(body.get("name") or "").strip()
-        frm = body.get("from") or None
-        if frm and frm not in self.store.project_names():
-            frm = None
-        if frm is None and self.store.project_names():
-            frm = self.store.project_names()[0]  # repo add needs a project context to write the shared index
+        frm = self.default_project(body.get("from") or None)  # repo add needs a project to write the shared index
         if not NAME_RE.match(name):
             errors.append("Name: [a-z][a-z0-9-], max 32 chars")
         elif name in self.store.project_names():

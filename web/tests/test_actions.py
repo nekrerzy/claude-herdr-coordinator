@@ -358,3 +358,37 @@ def test_read_json_files_are_never_written(app, world):
         json.loads((world.root / "projects" / "alpha" / "registry.json").read_text())["coordinator"]["pane_id"]
         == "w1:p1"
     )
+
+
+# ------------------------------------------------------------------ review fixes
+@pytest.mark.parametrize("frm", [None, "", "nope"])
+def test_repo_register_without_a_project_runs_as_the_first_project(app, world, frm):
+    """Without COORD_PROJECT, coord repo add writes the legacy root registry and the repo never shows."""
+    app.repo_register(frm, "new-repo", str(world.repo_dir), "repo", [])
+    (call,) = world.calls()
+    assert call["argv"][:2] == ["repo", "add"] and call["env"]["COORD_PROJECT"] == "alpha"
+
+
+def test_coordinator_start_gets_the_ui_root(app, world, herdr):
+    """With --root, coord-coordinator must see the same COORD_ROOT, or it reports an unknown project."""
+    herdr.panes.pop("w1:p1")
+    app.start_coordinator("alpha")
+    (call,) = [c for c in world.calls() if "coordinator" in c]
+    assert call["coordinator_env"] == {**CLEAN_ENV, "COORD_PROJECT": None, "COORD_ROOT": str(world.root)}
+
+
+def test_wizard_start_step_gets_the_ui_root(app, world):
+    app.create_project(plan_body(world))
+    (call,) = [c for c in world.calls() if "coordinator" in c]
+    assert call["coordinator"] == ["--project", "indy"] and call["coordinator_env"]["COORD_ROOT"] == str(world.root)
+
+
+def test_observe_chunks_yield_empty_when_idle(tmp_path):
+    script = tmp_path / "quiet.py"
+    script.write_text("import time\ntime.sleep(5)\n")
+    proc = subprocess.Popen(["python3", str(script)], stdout=subprocess.PIPE)
+    try:
+        assert next(observe_chunks(proc, idle=0.1)) == b""
+    finally:
+        proc.kill()
+        proc.wait()

@@ -48,6 +48,7 @@ MAX_BODY = 64 * 1024
 POLL_S = 0.1  # terminal poll mode: pane.get revision interval
 CHAT_POLL_S = 0.5
 KEEPALIVE_S = 15
+OBSERVE_IDLE_S = 5  # observe mode: keepalive after this many quiet seconds
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
     "img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -369,7 +370,10 @@ class Handler(BaseHTTPRequestHandler):
         got = False
         try:
             self._sse("mode", {"mode": "observe"})
-            for chunk in observe_chunks(proc):
+            for chunk in observe_chunks(proc, idle=OBSERVE_IDLE_S):
+                if not chunk:  # quiet pane: a keepalive is how a closed browser tab is noticed
+                    self._keepalive()
+                    continue
                 got = True
                 self._sse("bytes", {"b64": base64.b64encode(chunk).decode()})
             err = (proc.stderr.read() or b"").decode(errors="replace").strip() if proc.stderr else ""

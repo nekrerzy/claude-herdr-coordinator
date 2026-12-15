@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import select
 import socket
 import subprocess
 import threading
@@ -162,23 +164,43 @@ def keys_for_option(dialog: dict, n: int) -> list[str]:
     return [step] * abs(n - cur) + ["enter"]
 
 
-def observe_chunks(proc: subprocess.Popen) -> Iterator[bytes]:
+def observe_chunks(proc: subprocess.Popen, idle: float | None = None) -> Iterator[bytes]:
     """Unwrap `herdr terminal session observe` output: JSON lines `{"bytes": "<base64>"}` become raw VT bytes.
 
-    A line that is not JSON is passed through as it is. A JSON line with an `error` ends the stream.
+    A line that is not JSON is passed through as it is. A JSON line with an `error` ends the stream. With `idle`
+    set, an empty chunk is yielded after that many quiet seconds, so the caller can write a keepalive and find out
+    that its client has gone (a blocking read would never notice).
     """
     assert proc.stdout is not None
-    for line in proc.stdout:
-        s = line.strip()
-        if not s:
+    fd = proc.stdout.fileno()
+    buf = b""
+    while True:
+        ready, _, _ = select.select([fd], [], [], idle)
+        if not ready:
+            yield b""
             continue
-        try:
-            msg = json.loads(s)
-        except ValueError:
-            yield line
-            continue
-        if isinstance(msg, dict):
-            if "bytes" in msg:
-                yield base64.b64decode(msg["bytes"] or "")
-            elif "error" in msg:
-                raise HerdrError(f"observe: {msg['error']}")
+        data = os.read(fd, 65536)
+        if not data:
+            break
+        buf += data
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            yield from _unwrap(line + b"\n")
+    if buf.strip():
+        yield from _unwrap(buf)
+
+
+def _unwrap(line: bytes) -> Iterator[bytes]:
+    s = line.strip()
+    if not s:
+        return
+    try:
+        msg = json.loads(s)
+    except ValueError:
+        yield line
+        return
+    if isinstance(msg, dict):
+        if "bytes" in msg:
+            yield base64.b64decode(msg["bytes"] or "")
+        elif "error" in msg:
+            raise HerdrError(f"observe: {msg['error']}")

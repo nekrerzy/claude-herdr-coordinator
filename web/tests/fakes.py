@@ -108,7 +108,8 @@ else:
 FAKE_COORDINATOR = r"""#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["FAKE_COORD_LOG"], "a") as fh:
-    fh.write(json.dumps({"coordinator": sys.argv[1:]}) + "\n")
+    env = {k: os.environ.get(k) for k in ("COORD_PROJECT", "COORD_ROLE", "COORD_TASK", "COORD_HOME", "COORD_ROOT")}
+    fh.write(json.dumps({"coordinator": sys.argv[1:], "coordinator_env": env}) + "\n")
 print("started the coordinator in new Herdr workspace w7")
 """
 
