@@ -3,7 +3,7 @@
 // Every one keeps its owning project and pane, so a decision always goes to the right place.
 "use strict";
 
-import { api, enc, fmtTime, h, icon, openDialog, region, toast } from "./ui.js";
+import { api, closeAllDialogs, enc, fmtTime, h, icon, openDialog, region, toast } from "./ui.js";
 import { onOverview, refreshOverview, store } from "./shell.js";
 
 // ---------------------------------------------------------------- the workspace queue
@@ -181,7 +181,7 @@ export function openTask(project, t, kind) {
     foot: [t.pane ? h("button", { type: "button", class: "btn", onclick: () => openTerminal(t.pane) }, "Open terminal") : null,
       h("a", { class: "btn primary", href: `#/p/${enc(project)}/chat`, autofocus: true }, "Tell the coordinator")],
   });
-  dlg.el.querySelector("a.btn").addEventListener("click", () => dlg.close());
+  dlg.el.querySelector("a.btn").addEventListener("click", () => closeAllDialogs()); // the inbox under it too
 }
 
 export function openTodo(project, t, onDone) {

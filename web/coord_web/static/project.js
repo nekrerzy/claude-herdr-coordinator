@@ -5,7 +5,7 @@
 // One poll of /api/project/<name> every 5 s feeds it; every region redraws only when its data changed (ui.region).
 "use strict";
 
-import { api, effortOf, enc, every, fmtDuration, fmtTime, h, icon, menu, modelOf, onLeave, openDialog, pctOf, region, replaceKeeping, shortModel, toast } from "./ui.js";
+import { api, closeAllDialogs, effortOf, enc, every, fmtDuration, fmtTime, h, icon, menu, modelOf, onLeave, openDialog, pctOf, region, replaceKeeping, shortModel, toast } from "./ui.js";
 import { current, onOverview, refreshOverview, setNav, setSession, setWatcher, store } from "./shell.js";
 import { chatPanel } from "./chat.js";
 import {
@@ -123,9 +123,8 @@ export function pageProject(main, name, view, streamName) {
     if (v) { chat.setMeta(v.coordinator); chat.setStatus(v.coordinator.status); }
     return chat;
   }
-  function tell() { // "Tell the coordinator": its composer, in the Coordinator view
-    const open = document.querySelector("dialog[open]");
-    if (open) open.close();
+  function tell() { // "Tell the coordinator" / "Go to chat": close every overlay, then the composer in the Coordinator view
+    closeAllDialogs();
     if (lastView === "chat") ensureChat().focusComposer();
     else location.hash = `#/p/${enc(name)}/chat`;
   }
@@ -299,7 +298,7 @@ export function pageProject(main, name, view, streamName) {
       } else if (w.state === "running" && cls === "live") {
         wl = well("live", "Latest report", h("p", {}, w.headline || "No report yet."));
         if (w.pane) foot.push(term(w.pane, "Open terminal", "btn primary"));
-        foot.push(h("a", { class: "btn", href: `#/p/${enc(name)}/chat` }, "Go to chat"));
+        foot.push(h("button", { type: "button", class: "btn", onclick: tell }, "Go to chat"));
       } else if (w.state === "ready_for_review") {
         wl = verdict ? well(verdict[1], verdict[1] === "pass" ? "Review passed" : verdict[1] === "bad" ? "Review failed" : verdict[0], h("p", {}, w.headline || w.title))
           : well("", "Ready for review", h("p", {}, w.headline || w.title));
@@ -417,15 +416,20 @@ export function pageProject(main, name, view, streamName) {
   }
 
   // The Ledger view: the stream picker from the project poll, the selected stream's text from coord stream show.
-  let ledgerText = null, ledgerError = null, ledgerFor = null;
+  // Each answer is kept under the stream it was asked for, and only the newest request per stream counts, so a slow
+  // or failed request never shows under another stream; a failure shows in place (over the last good text, if any).
+  const ledgerData = new Map(); // stream -> {text, error}
+  const ledgerSeq = new Map(); // stream -> number of the latest request
   async function loadLedger() {
     if (!stream) return;
-    const want = stream;
-    try { ledgerText = await api(`/api/project/${enc(name)}/stream/${enc(want)}`); ledgerError = null; }
-    catch (e) { ledgerError = e.message; }
-    if (want !== stream) return;
-    ledgerFor = want;
-    drawLedger();
+    const want = stream, seq = (ledgerSeq.get(want) || 0) + 1;
+    ledgerSeq.set(want, seq);
+    let text = null, error = null;
+    try { text = String(await api(`/api/project/${enc(name)}/stream/${enc(want)}`)); } catch (e) { error = e.message; }
+    if (ledgerSeq.get(want) !== seq) return; // a newer request for this stream was sent
+    const old = ledgerData.get(want);
+    ledgerData.set(want, error ? { text: old ? old.text : null, error } : { text, error: null });
+    if (want === stream) drawLedger();
   }
   function drawLedger() {
     if (!v) return;
@@ -434,10 +438,12 @@ export function pageProject(main, name, view, streamName) {
     pickerRegion.render(JSON.stringify([names, stream]), () => names.map((n) =>
       h("a", { class: "btn plain", href: `#/p/${enc(name)}/ledger/${enc(n)}`, "aria-current": n === stream ? "page" : null, "data-key": n }, n)));
     if (!stream) { ledgerRegion.render("none", () => [h("p", { class: "panel empty" }, "No streams yet.")]); return; }
-    if (ledgerFor !== stream) { ledgerRegion.render(`loading:${stream}`, () => [h("p", { class: "panel empty", role: "status" }, "Loading the ledger…")]); return; }
-    ledgerRegion.render(JSON.stringify([stream, ledgerText, ledgerError]), () => ledgerError && ledgerText === null
-      ? [h("p", { class: "panel empty error" }, `Could not load the ledger: ${ledgerError}`)]
-      : ledgerSections(window.CoordLedger.parse(String(ledgerText || ""))));
+    const d = ledgerData.get(stream);
+    if (!d) { ledgerRegion.render(`loading:${stream}`, () => [h("p", { class: "panel empty", role: "status" }, "Loading the ledger…")]); return; }
+    const failed = d.error ? h("p", { class: "panel empty error", role: "status", "data-key": "error" },
+      d.text === null ? `Could not load ${stream}: ${d.error} ` : `Could not refresh ${stream} (${d.error}); showing the last loaded text. `,
+      h("button", { type: "button", class: "btn text", onclick: () => loadLedger() }, "Retry")) : null;
+    ledgerRegion.render(JSON.stringify([stream, d.text, d.error]), () => [failed, ...(d.text === null ? [] : ledgerSections(window.CoordLedger.parse(d.text)))]);
   }
   function ledgerSections(d) {
     const panel = (cls, title, ...kids) => h("section", { class: `panel ledger-part ${cls}`, "aria-label": title, "data-key": cls },
@@ -518,25 +524,26 @@ export function pageProject(main, name, view, streamName) {
     lastView = ["chat", "ledger"].includes(next) ? next : "overview";
     main.dataset.view = lastView;
     if (lastView === "ledger" && streamName && streamName !== stream) { wantedStream = streamName; stream = null; }
+    if (prev === lastView) { // a new stream in the Ledger view: its regions update in place, nothing is re-mounted
+      if (lastView === "ledger") { drawLedger(); loadLedger(); }
+      return;
+    }
     for (const a of compact.querySelectorAll("a")) a.toggleAttribute("aria-current", false);
     compact.querySelectorAll("a")[{ overview: 0, chat: 1, ledger: 2 }[lastView]].setAttribute("aria-current", "page");
     setNav(name, lastView, "project");
     if (v) setSession(v.coordinator);
-    if (prev !== lastView || lastView === "ledger") {
-      if (lastView === "chat") {
-        viewMain.replaceChildren(ensureChat().el);
-        feed.replaceChildren(queuePanel, workersPanel);
-      } else if (lastView === "ledger") {
-        viewMain.replaceChildren(ledgerView);
-        feed.replaceChildren(queuePanel, eventsPanel);
-        drawLedger();
-        loadLedger();
-      } else {
-        viewMain.replaceChildren(needsSection);
-        feed.replaceChildren(queuePanel, eventsPanel);
-      }
+    if (lastView === "chat") {
+      viewMain.replaceChildren(ensureChat().el);
+      feed.replaceChildren(queuePanel, workersPanel);
+    } else if (lastView === "ledger") {
+      viewMain.replaceChildren(ledgerView);
+      feed.replaceChildren(queuePanel, eventsPanel);
+      drawLedger();
+      loadLedger();
+    } else {
+      viewMain.replaceChildren(needsSection);
+      feed.replaceChildren(queuePanel, eventsPanel);
     }
-    if (prev === lastView) return;
     requestAnimationFrame(() => {
       if (lastView === "chat") { chat.refit(); chat.focusComposer(); }
       else if (lastView === "ledger") ledgerView.focus({ preventScroll: true });

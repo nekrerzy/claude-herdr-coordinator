@@ -185,6 +185,67 @@ try {
     })`);
   }
 
+  // 8b. the Ledger view: a new stream updates in place (focus and right-column scroll kept); a slow answer for the
+  // previous stream never shows under the new one; a failed load shows its error in place of the panels
+  await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 700, deviceScaleFactor: 1, mobile: false }); // the right column scrolls
+  await go("#/p/payments-api/ledger/reconciliation");
+  await until(`() => document.querySelector(".ledger-part")`);
+  await ev(`() => {
+    const real = window.fetch.bind(window);
+    window.__slow = "reconciliation"; window.__fail = null;
+    window.fetch = (u, o) => {
+      const url = String(u);
+      if (window.__fail && url.includes("/stream/" + window.__fail)) return Promise.resolve(new Response(JSON.stringify({ error: "bad gateway" }), { status: 502, headers: { "Content-Type": "application/json" } }));
+      if (window.__slow && url.includes("/stream/" + window.__slow)) return new Promise((r) => setTimeout(() => r(real(u, o)), 1500));
+      return real(u, o);
+    };
+    const col = document.querySelector(".side-feed"); col.scrollTop = 60; window.__colScroll = col.scrollTop;
+    window.__ledger = document.querySelector(".ledger-view");
+    document.querySelector('.stream-picker a[data-key="export-migration"]').focus();
+    return 1;
+  }`);
+  await key("Enter", 13, "\r");
+  await until(`() => (document.querySelector(".ledger-part.next") || {}).textContent?.includes("retry cursor")`);
+  results["stream-switch"] = await ev(`() => ({ focus: document.activeElement.dataset.key || document.activeElement.tagName,
+    columnScroll: [window.__colScroll, document.querySelector(".side-feed").scrollTop], sameView: document.querySelector(".ledger-view") === window.__ledger })`);
+  await ev(`() => { location.hash = "#/p/payments-api/ledger/reconciliation"; setTimeout(() => { location.hash = "#/p/payments-api/ledger/export-migration"; }, 100); return 1; }`);
+  await sleep(2500); // the slow reconciliation answer has arrived by now
+  results["stream-race"] = await ev(`() => ({ current: document.querySelector(".stream-picker [aria-current]").dataset.key,
+    next: document.querySelector(".ledger-part.next").textContent })`);
+  await ev(`() => { window.__slow = null; window.__fail = "reconciliation"; location.hash = "#/p/payments-api/ledger/reconciliation"; return 1; }`);
+  await sleep(1200);
+  results["stream-error"] = await ev(`() => ({ current: document.querySelector(".stream-picker [aria-current]").dataset.key,
+    error: (document.querySelector(".ledger-panels .error") || {}).textContent || null,
+    next: (document.querySelector(".ledger-part.next") || {}).textContent || null })`);
+  await ev(`() => { window.__fail = "export-migration"; location.hash = "#/p/payments-api/ledger/export-migration"; return 1; }`);
+  await sleep(1200);
+  results["stream-error-kept"] = await ev(`() => ({ current: document.querySelector(".stream-picker [aria-current]").dataset.key,
+    error: (document.querySelector(".ledger-panels .error") || {}).textContent || null,
+    next: (document.querySelector(".ledger-part.next") || {}).textContent || null })`);
+
+  await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+
+  // 8c. "Go to chat" in a running worker's drawer on the Coordinator view: the drawer closes, the composer has focus
+  await go("#/p/payments-api/chat");
+  await until(`() => document.querySelector('.worker-rows [data-key="w:reconcile"]')`);
+  await ev(`() => { document.querySelector('.worker-rows [data-key="w:reconcile"]').click(); return 1; }`);
+  await until(`() => document.querySelector("dialog.drawer[open]")`);
+  await ev(`() => { [...document.querySelectorAll("dialog.drawer[open] footer .btn")].find((b) => b.textContent === "Go to chat").click(); return 1; }`);
+  await sleep(300);
+  results["go-to-chat"] = await ev(`() => ({ dialogs: document.querySelectorAll("dialog[open]").length, focus: document.activeElement.tagName })`);
+
+  // 8d. "Tell the coordinator" from a task opened in the workspace inbox: the whole overlay stack closes
+  await go("#/p/reporting");
+  await until(`() => document.querySelector(".queue-rows .queue-row")`);
+  await ev(`() => { document.querySelector(".side .links .global").click(); return 1; }`);
+  await until(`() => document.querySelector('dialog[open] [data-key="reporting|b|monthly-summary"]')`);
+  await ev(`() => { document.querySelector('dialog[open] [data-key="reporting|b|monthly-summary"]').click(); return 1; }`);
+  await until(`() => document.querySelectorAll("dialog[open]").length === 2`);
+  await ev(`() => { [...document.querySelectorAll("dialog[open] a.btn")].find((a) => a.textContent === "Tell the coordinator").click(); return 1; }`);
+  await sleep(600);
+  results["tell-from-inbox"] = await ev(`() => ({ dialogs: document.querySelectorAll("dialog[open]").length, view: document.querySelector("main").dataset.view,
+    focus: document.activeElement.tagName })`);
+
   // 9. the chat: speaker turns, a "You ran" turn for a ! command, its output shown as text, no caveat text
   await go("#/p/payments-api/chat");
   await until(`() => document.querySelector(".turn.ran .shell details")`);

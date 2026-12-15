@@ -20,7 +20,7 @@ function keyOf(parts) {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map((p) => { try { return decodeURIComponent(p); } catch (_) { return p; } });
   const key = keyOf(parts);
-  if (page && page.key === key) { page.update(parts); return; } // same page: a view change keeps its state
+  if (page && page.key === key) { closeAllDialogs(); page.update(parts); return; } // same page: a view change keeps its state
   leaveRoute();
   closeAllDialogs();
   page = null;

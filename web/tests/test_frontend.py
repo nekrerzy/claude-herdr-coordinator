@@ -236,6 +236,28 @@ def test_each_view_has_one_job(browser):
     ]
 
 
+def test_ledger_streams_switch_in_place_and_never_show_another_streams_text(browser):
+    res = browser["results"]
+    # the picker link keeps focus, the right column keeps its scroll, the view is not re-mounted
+    assert res["stream-switch"] == {"focus": "export-migration", "columnScroll": [60, 60], "sameView": True}
+    # reconciliation's slow answer arrives after the switch back to export-migration: it is dropped
+    assert res["stream-race"]["current"] == "export-migration" and "retry cursor" in res["stream-race"]["next"]
+    # reconciliation was loaded earlier: its own last text stays, under an in-place error
+    err = res["stream-error"]
+    assert err["current"] == "reconciliation" and "Could not refresh reconciliation" in err["error"]
+    assert "Compare the next two daily exports" in err["next"]
+    # export-migration fails too: its own last text, never reconciliation's
+    kept = res["stream-error-kept"]
+    assert kept["current"] == "export-migration" and "Could not refresh export-migration" in kept["error"]
+    assert "retry cursor" in kept["next"]
+
+
+def test_go_to_chat_and_tell_the_coordinator_close_every_overlay(browser):
+    res = browser["results"]
+    assert res["go-to-chat"] == {"dialogs": 0, "focus": "TEXTAREA"}
+    assert res["tell-from-inbox"] == {"dialogs": 0, "view": "chat", "focus": "TEXTAREA"}
+
+
 def test_needs_you_shows_this_projects_items(browser):
     res = browser["results"]
     for project in ("payments-api", "reporting"):

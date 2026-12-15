@@ -102,7 +102,14 @@
     return { text: lines.slice(0, max).join("\n"), total: lines.length, more: lines.length > max };
   }
 
-  const api = { ChatLog, atBottom, anchoredTop, STICK_PX, speakerOf, groupTurns, clipLines };
+  // Whether to load an older page by itself: only while the log is on screen (attached and laid out), near its top
+  // or not yet filled, and when there is an older page. A hidden chat never pages back through the transcript.
+  function autoLoadOlder({ connected, clientHeight, scrollTop, scrollHeight, hasOlder, busy, failed }) {
+    if (!connected || !(clientHeight > 0) || !hasOlder || busy || failed) return false;
+    return scrollTop < 150 || scrollHeight <= clientHeight + 10;
+  }
+
+  const api = { ChatLog, atBottom, anchoredTop, STICK_PX, speakerOf, groupTurns, clipLines, autoLoadOlder };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CoordChat = api;
 })(typeof window !== "undefined" ? window : globalThis);

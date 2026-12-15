@@ -168,7 +168,7 @@ export function chatPanel(name, hooks = {}) {
   logEl.addEventListener("scroll", () => {
     stuck = C.atBottom(logEl.scrollTop, logEl.scrollHeight, logEl.clientHeight);
     if (stuck) hidePill();
-    if (logEl.scrollTop < 150 && !olderError) loadOlder();
+    if (wantsOlder()) loadOlder();
   });
   pill.onclick = () => { stuck = true; toBottom(); hidePill(); logEl.focus(); };
   let ro = null;
@@ -178,6 +178,10 @@ export function chatPanel(name, hooks = {}) {
     ro.observe(list);
   }
 
+  const wantsOlder = () => C.autoLoadOlder({
+    connected: el.isConnected, clientHeight: logEl.clientHeight, scrollTop: logEl.scrollTop, scrollHeight: logEl.scrollHeight,
+    hasOlder: log.hasOlder(), busy: loadingOlder, failed: !!olderError,
+  });
   async function loadOlder() {
     if (loadingOlder || !log.hasOlder()) return;
     loadingOlder = true;
@@ -207,7 +211,7 @@ export function chatPanel(name, hooks = {}) {
       loadingOlder = false;
       updateTop();
     }
-    if (ok && log.hasOlder() && logEl.scrollTop < 150) setTimeout(loadOlder, 50); // still at the top: keep going
+    if (ok && wantsOlder()) setTimeout(() => { if (wantsOlder()) loadOlder(); }, 50); // still at the top: keep going
   }
 
   // ---- live stream
@@ -233,7 +237,7 @@ export function chatPanel(name, hooks = {}) {
       pill.replaceChildren(`${unseen} new message${unseen === 1 ? "" : "s"}`, icon("below"));
       pill.hidden = false;
     }
-    if (log.hasOlder() && logEl.scrollHeight <= logEl.clientHeight + 10) loadOlder(); // fill a short view
+    if (wantsOlder()) loadOlder(); // fill a short view (only while on screen)
   });
   es.addEventListener("status", (e) => setStatus(JSON.parse(e.data).status));
   es.onerror = () => {
@@ -311,6 +315,6 @@ export function chatPanel(name, hooks = {}) {
     el, setStatus, setMeta,
     focusComposer() { el.scrollIntoView({ block: "nearest" }); ta.focus(); },
     close() { es.close(); if (ro) ro.disconnect(); },
-    refit() { if (stuck) toBottom(); },
+    refit() { if (stuck) toBottom(); if (wantsOlder()) loadOlder(); },
   };
 }

@@ -2,7 +2,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { ChatLog, atBottom, anchoredTop, groupTurns, clipLines } = require("../../coord_web/static/chatlog.js");
+const { ChatLog, atBottom, anchoredTop, groupTurns, clipLines, autoLoadOlder } = require("../../coord_web/static/chatlog.js");
 
 test("fresh() passes each item once, in order, across polls and older pages", () => {
   const log = new ChatLog();
@@ -88,4 +88,17 @@ test("clipLines() keeps the first lines and says how many there are", () => {
   assert.equal(c.more, true);
   assert.equal(c.text.split("\n").length, 40);
   assert.deepEqual(clipLines("one"), { text: "one", total: 1, more: false });
+});
+
+test("autoLoadOlder() never pages back while the chat is hidden", () => {
+  const on = { connected: true, clientHeight: 600, scrollTop: 40, scrollHeight: 3000, hasOlder: true, busy: false, failed: false };
+  assert.equal(autoLoadOlder(on), true); // near the top
+  assert.equal(autoLoadOlder({ ...on, scrollTop: 900 }), false); // reading further down
+  assert.equal(autoLoadOlder({ ...on, scrollTop: 900, scrollHeight: 605 }), true); // a short view gets filled
+  // detached (another view) or not laid out: every number is 0, which used to look like "at the top, short view"
+  assert.equal(autoLoadOlder({ ...on, connected: false, clientHeight: 0, scrollTop: 0, scrollHeight: 0 }), false);
+  assert.equal(autoLoadOlder({ ...on, clientHeight: 0, scrollTop: 0, scrollHeight: 0 }), false);
+  assert.equal(autoLoadOlder({ ...on, hasOlder: false }), false);
+  assert.equal(autoLoadOlder({ ...on, busy: true }), false);
+  assert.equal(autoLoadOlder({ ...on, failed: true }), false);
 });
