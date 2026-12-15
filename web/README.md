@@ -20,22 +20,37 @@ Options: `--port N` (or `COORD_WEB_PORT`), `--socket PATH` (default `HERDR_SOCKE
 
 ## Screens
 
-- **Sidebar**: every project under `<root>/projects/`, with an amber badge for what needs you (dialogs, blocked and
-  failed tasks, open todos) or "N ready" for tasks ready for review; "· idle" when its coordinator is not running.
-- **Project**: the coordinator's chat, drawn live from its Claude Code transcript (session id from the project's
-  `registry.json`). Send types into the coordinator's Herdr pane, then Enter. The status line says when it is working,
-  at a dialog (sending is off until you answer it) or not running (with a Start button:
-  `coord-coordinator --project <name> --resume <session>`). On the right: **Needs you** (dialogs with the screen's
-  options as buttons plus ↑ ↓ Enter Esc; blocked/failed tasks; todos with Copy command and Mark done), **Workers**
-  (state, verified model/effort, context, run time, review verdict, result/review/diff, terminal) and **Ledger**.
-- **Terminals** / **Terminal**: any coordinator or active worker pane in xterm.js, with input. Streams
-  `herdr terminal session observe` (unwrapped from its JSON/base64 lines) and falls back to polling `pane.read`.
-- **New project**: create a folder with `git init -b main` or use an existing repo; `coord repo add`,
+One grid for every screen: a top bar (watcher and Herdr health, light/dark switch), a left rail and the content
+column; from 1440 px a right column. Below 1150 px the rail moves into a menu, below 940 px panels stack.
+
+- **Rail**: Needs you (all projects; opens the grouped inbox), Overview / Coordinator / Ledger of the project in
+  view, every project under `<root>/projects/` with Need / Run / Ready counts ("Idle" when its coordinator is not
+  running and nothing is open), New project, Repos, Terminals, and the coordinator's state, model and context.
+- **Project** (`#/p/<name>`): five tiles that filter the worker list (All, Needs you, Running, Ready for review,
+  Validated); the list with the selected worker's detail (a pending approval with its screen and option buttons, the
+  review verdict, the latest report, todos with Copy command and Mark done; Review / Result / Diff open a drawer);
+  the coordinator's chat, drawn live from its Claude Code transcript as a document (Markdown, code blocks with Copy,
+  sticks to the bottom, older pages on scroll-up; `#/p/<name>/chat` expands it); and the ledger streams with their
+  state, next step and latest decision. From 1440 px the right column shows the requests queue across all projects
+  and the project's recent events (from its `events.jsonl`).
+- **Terminals** (`#/terminals`, `#/term/<pane>`): any coordinator or active worker pane in xterm.js, with input.
+  Streams `herdr terminal session observe` (unwrapped from its JSON/base64 lines) and falls back to polling
+  `pane.read`.
+- **New project** (`#/new`): create a folder with `git init -b main` or use an existing repo; `coord repo add`,
   `coord project add --write`, the Project facts into the new start folder's `CLAUDE.md`, then
-  `coord-coordinator --project <name>`. "What will run" shows the exact commands before anything runs.
-- **Repos**: every registered repo with its writer project and shared paths; `+ Register repo` (`coord repo add`);
-  for a repo another project writes, "Ask <writer> for a change" (`coord ask <writer> "..."` from the project you
-  were viewing).
+  `coord-coordinator --project <name>`. "What will run" shows the exact commands, and a confirmation lists them again
+  before anything runs.
+- **Repos** (`#/repos[/<repo>]`): every registered repo with its writer project and shared paths; Register repo
+  (`coord repo add`); for a repo another project writes, "Ask <writer> for a change" (`coord ask <writer> "..."` from
+  the project you were viewing).
+
+Overlays are native `<dialog>` elements: the page behind is inert, Tab stays inside, Esc closes the top one and focus
+returns to the control that opened it.
+
+**Theme**: light or dark from the bar's switch, kept per browser (`localStorage` `coord.theme`); without a choice it
+follows the system (`prefers-color-scheme`). **Fonts**: Atkinson Hyperlegible Next (400/500/600/700) and JetBrains
+Mono (400/500/700), Latin subsets, vendored in `coord_web/static/fonts/` under the SIL Open Font License 1.1 (each
+folder has its `LICENSE`), loaded with `font-display: swap` and system fallbacks.
 
 ## Security (deliberate auth decision)
 
@@ -65,5 +80,6 @@ uv run pytest -q web/tests     # fake Herdr socket, fake coord, fixture transcri
                                # (Markdown sanitising runs in headless Chromium, the chat list logic in Node;
                                #  both skip when the binary is missing)
 ruff check web/                # web/ruff.toml (the repo's root config only lints bin/coord and tests/)
-python3 web/tests/demo.py      # the UI on fake data, safe to click everything
+python3 web/tests/demo.py      # the UI on the design's sample data (payments-api), safe to click everything
+                               # (--markdown adds a message using every Markdown element)
 ```
