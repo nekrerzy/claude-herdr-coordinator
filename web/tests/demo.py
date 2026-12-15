@@ -145,6 +145,8 @@ def main() -> None:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        herdr.close()  # removes its socket folder under /tmp
 
 
 if __name__ == "__main__":

@@ -4,16 +4,17 @@ with two projects and a coordinator transcript. Nothing real is touched."""
 from __future__ import annotations
 
 import json
+import shutil
 import socketserver
+import tempfile
 import threading
-import uuid
 from pathlib import Path
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 
 
 class FakeHerdr:
-    """A Herdr JSON-lines socket on a Linux abstract address. Records every call; panes are editable per test."""
+    """A Herdr JSON-lines socket on a path in a short temp dir. Records every call; panes are editable per test."""
 
     def __init__(self) -> None:
         self.calls: list[dict] = []
@@ -30,7 +31,10 @@ class FakeHerdr:
             "again\n  3. No, and tell Claude what to do differently (esc)\n",
         }
         self.workspaces = [{"workspace_id": "w1", "label": "alpha"}]
-        self.address = "\0coord-web-test-" + uuid.uuid4().hex
+        # A path socket, not a Linux abstract one, so the tests run on macOS too; /tmp keeps the path well under
+        # macOS's 104-byte sun_path limit (its default TMPDIR under /var/folders is long).
+        self._dir = tempfile.mkdtemp(prefix="ch", dir="/tmp")
+        self.address = f"{self._dir}/h.sock"
         fake = self
 
         class H(socketserver.StreamRequestHandler):
@@ -64,6 +68,7 @@ class FakeHerdr:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        shutil.rmtree(self._dir, ignore_errors=True)
 
 
 FAKE_COORD = r"""#!/usr/bin/env python3
