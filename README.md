@@ -50,7 +50,7 @@ rather than being dropped.
 
 | Tool | Minimum | Why |
 |---|---|---|
-| Linux or macOS | | Linux is tested. macOS is checked statically only (no `/proc`, `readlink -f`, `xdg-open` or other Linux-only calls in the installer and web UI) and has not been run |
+| Linux or macOS | | Linux is tested. macOS is checked statically only and has not been run: the shell scripts work with macOS's bash 3.2, and the installer, launcher and web UI use no `/proc`, `xdg-open`, abstract sockets or other Linux-only calls (the launcher's `readlink -f` needs macOS 12.3+) |
 | Python | 3.12, as `python3` on PATH | runs `bin/coord` (stdlib only) |
 | git | 2.28 | worktrees, `git init -b` |
 | Herdr (`herdr`) | 0.9.1 | panes, agent control, event stream |

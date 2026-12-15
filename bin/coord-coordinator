@@ -37,7 +37,7 @@ if [ -n "$PROJECT" ]; then
   # Another project's COORD_HOME in this shell must not leak into this project's coordinator.
   unset COORD_HOME COORD_PROJECT
   if [ "$HERE" != 1 ]; then
-    WHERE="$("${COORD[@]}" project open "$PROJECT" -- "${ARGS[@]}")"
+    WHERE="$("${COORD[@]}" project open "$PROJECT" -- ${ARGS[@]+"${ARGS[@]}"})"
     if [ "$WHERE" != "here" ]; then
       echo "$WHERE"
       exit 0
@@ -61,5 +61,5 @@ for plugin in coord-ui coord-hooks; do
     PLUGIN_ARGS+=(--plugin-dir "$TOOL_DIR/plugins/$plugin")
   fi
 done
-exec env CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 COORD_ROLE=coordinator "${PROJECT_ENV[@]}" \
-  claude --model claude-opus-5-5 --effort medium --name "$NAME" "${PLUGIN_ARGS[@]}" "${ARGS[@]}"
+exec env CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 COORD_ROLE=coordinator ${PROJECT_ENV[@]+"${PROJECT_ENV[@]}"} \
+  claude --model claude-opus-5-5 --effort medium --name "$NAME" ${PLUGIN_ARGS[@]+"${PLUGIN_ARGS[@]}"} ${ARGS[@]+"${ARGS[@]}"}

@@ -491,15 +491,18 @@ def test_doctor_web_check(coord, monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)  # a relative socket path: AF_UNIX paths are capped near 104 bytes on macOS
     monkeypatch.setenv("HERDR_SOCKET_PATH", "h.sock")
-    monkeypatch.setenv("COORD_WEB_PORT", "24321")
+    with socket.socket() as probe:  # a port the OS reports free (a fixed one may be held by the web tests' server)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("COORD_WEB_PORT", str(port))
     checks = {name: (level, detail) for level, name, detail in coord.check_web()}
     assert checks["web ui"][0] == "ok" and checks["web ui"][1].endswith("web/coord_web/server.py")
     assert checks["web herdr socket"][0] == "warn" and "--socket" in checks["web herdr socket"][1]
-    assert checks["web port"] == ("info", "127.0.0.1:24321 free")
+    assert checks["web port"] == ("info", f"127.0.0.1:{port} free")
     with socket.socket(socket.AF_UNIX) as herdr, socket.socket() as busy:
         herdr.bind("h.sock")
         herdr.listen()
-        busy.bind(("127.0.0.1", 24321))
+        busy.bind(("127.0.0.1", port))
         busy.listen()
         checks = {name: (level, detail) for level, name, detail in coord.check_web()}
     assert checks["web herdr socket"] == ("ok", "h.sock accepts connections")
@@ -522,6 +525,29 @@ def test_doctor_warns_when_coord_web_is_not_linked(coord, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert f"warn  coord-web              not on PATH; run {coord.TOOL_DIR / 'scripts' / 'install.sh'}" in out
     assert "web ui" in out and "web port" in out
+
+
+def test_coordinator_launcher_runs_with_no_extra_args(tmp_path):
+    """Empty arrays under `set -u` (bash 3.2, macOS's /bin/bash, rejects a bare "${a[@]}"): every possibly empty
+    array is guarded, and a plain launch with no arguments and no project reaches claude."""
+    script = ROOT / "bin" / "coord-coordinator"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+    text = script.read_text()
+    for name in ("ARGS", "PROJECT_ENV", "PLUGIN_ARGS"):
+        bare = text.replace(f'${{{name}[@]+"${{{name}[@]}}"}}', "")
+        assert f'"${{{name}[@]}}"' not in bare, f"unguarded {name}"
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    (fakebin / "claude").write_text('#!/bin/sh\nfor a in "$@"; do echo "arg:$a"; done\necho "role:$COORD_ROLE"\n')
+    (fakebin / "claude").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COORD_", "HERDR_"))}
+    env.update(HERDR_ENV="1", PATH=f"{fakebin}:{os.environ['PATH']}")
+    out = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+    assert "arg:--model\narg:claude-opus-5-5" in out.stdout and "arg:--name\narg:coordinator" in out.stdout
+    assert "role:coordinator" in out.stdout
+    out = subprocess.run(["bash", str(script), "--resume", "s1"], capture_output=True, text=True, env=env)
+    assert out.returncode == 0 and out.stdout.rstrip().endswith("arg:--resume\narg:s1\nrole:coordinator")
 
 
 def install_env(tmp_path: Path) -> dict:
@@ -582,9 +608,17 @@ def test_installer_refuses_missing_prerequisite(tmp_path):
     (tmp_path / "fakehome").mkdir()
     fakebin = make_fakebin(tmp_path / "fakebin", claude=None)
     env = install_env(tmp_path)
-    env["PATH"] = f"{fakebin}:" + ":".join(
-        d for d in os.environ["PATH"].split(":") if not (Path(d) / "claude").exists()
-    )
+    # Hide only claude: the PATH dirs that hold it may also hold bash, dirname or python3 (e.g. /usr/bin), so link
+    # every other command of those dirs into a dir of their own instead of dropping the dirs.
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    dirs = os.environ["PATH"].split(":")
+    for d in dirs:
+        if (Path(d) / "claude").exists():
+            for exe in Path(d).iterdir():
+                if exe.name != "claude" and not (keep / exe.name).exists():
+                    (keep / exe.name).symlink_to(exe)
+    env["PATH"] = ":".join([str(fakebin), *(d for d in dirs if not (Path(d) / "claude").exists()), str(keep)])
     out = subprocess.run(
         ["bash", str(ROOT / "scripts" / "install.sh"), "--no-sync"], capture_output=True, text=True, env=env
     )
