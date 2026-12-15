@@ -46,6 +46,7 @@ export function buildShell(h_) {
   const themeRadio = (value, label, ico) => {
     const input = h("input", { type: "radio", name: "theme", value, "aria-label": label, checked: window.CoordTheme.current() === value });
     input.addEventListener("change", () => { if (input.checked) window.CoordTheme.set(value); });
+    window.addEventListener("coord-theme", (e) => { input.checked = e.detail === value; });
     return h("label", { title: label }, input, icon(ico));
   };
   els.health = h("div", { class: "health", role: "status", "aria-label": "Connections" });

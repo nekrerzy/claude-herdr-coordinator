@@ -7,7 +7,10 @@
   function saved() {
     try { const v = localStorage.getItem(KEY); return v === "light" || v === "dark" ? v : null; } catch (_) { return null; }
   }
-  function apply(theme) { document.documentElement.dataset.theme = theme; }
+  function apply(theme) {
+    document.documentElement.dataset.theme = theme;
+    window.dispatchEvent(new CustomEvent("coord-theme", { detail: theme })); // the bar's switch follows
+  }
   function current() { return saved() || (media && media.matches ? "dark" : "light"); }
   apply(current());
   if (media && media.addEventListener) media.addEventListener("change", () => { if (!saved()) apply(current()); });
