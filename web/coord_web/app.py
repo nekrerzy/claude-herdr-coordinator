@@ -195,11 +195,11 @@ class App:
         return info
 
     def status_rows(self, name: str, max_age: float = 8.0) -> list[dict]:
-        """`coord status --json --no-sync --finished` for one project (read-only: --no-sync never writes)."""
+        """`coord status --json --no-sync` for one project: its active tasks (read-only: --no-sync never writes)."""
         at, rows = self._status_cache.get(name, (0.0, []))
         if time.monotonic() - at < max_age:
             return rows
-        r = self.coord(["status", "--json", "--no-sync", "--finished"], name, read=True)
+        r = self.coord(["status", "--json", "--no-sync"], name, read=True)
         try:
             rows = json.loads(r.stdout) if r.returncode == 0 else []
         except ValueError:
@@ -211,19 +211,30 @@ class App:
         now = time.time() if now is None else now
         reg = self.store.registry(name)
         tasks = reg.get("tasks") or {}
+        rows = {r.get("task"): r for r in self.status_rows(name)}  # active tasks, with verified model and context
+        for tid, task in tasks.items():  # finished tasks stay on the board while their worker is open, or an hour
+            worker = task.get("worker") or {}
+            changed = ts_of(task.get("updated")) or 0
+            if tid in rows or task.get("state") not in TERMINAL or not worker:
+                continue
+            if worker.get("status") == "closed" and now - changed > 3600:
+                continue
+            report = self.store.report(name, tid)
+            rows[tid] = {
+                "task": tid,
+                "model": (task.get("model") or "-").removeprefix("claude-"),
+                "effort": task.get("effort"),
+                "ctx": None,
+                "live": self.store.live(task, panes),
+                "report": report.get("state"),
+                "headline": report.get("headline"),
+            }
         out = []
-        for row in self.status_rows(name):
-            tid = row.get("task")
+        for tid, row in rows.items():
             task = tasks.get(tid)
-            if not task:
+            if not task or task.get("state") == "planned":
                 continue
             worker = task.get("worker") or {}
-            if task.get("state") in TERMINAL:  # finished: only while its worker is open, or for an hour
-                changed = ts_of(task.get("updated")) or 0
-                if worker.get("status") == "closed" and now - changed > 3600:
-                    continue
-            if task.get("state") == "planned":
-                continue
             launched = ts_of(worker.get("launched"))
             review = read_json(self.store.task_file(name, tid, "review_json"), None) or {}
             result = self.store.task_file(name, tid, "result")

@@ -83,9 +83,6 @@ if args[:2] == ["status", "--json"]:
         {"task": "t-dialog", "stream": "web", "repos": "ai-pro", "worker": "w@w1:p3", "model": "opus-5-5",
          "effort": "medium", "ctx": "-", "state": "running", "live": "blocked", "report": "-", "next": "answer",
          "headline": "-"},
-        {"task": "t-done", "stream": "web", "repos": "ai-pro", "worker": "w@w1:p5", "model": "opus-5-5",
-         "effort": "high", "ctx": "-", "state": "validated", "live": "idle", "report": "ready_for_review",
-         "next": "-", "headline": "Built it"},
     ]))
 elif args[:2] == ["stream", "show"]:
     print("# Ledger: " + args[2] + "\n\n## Next\n\nship")
@@ -189,7 +186,13 @@ def make_world(tmp_path: Path, setenv):
         },
         "t-dialog": {"title": "Dialog", "state": "running", "worker": {"pane_id": "w1:p3"}},
         "t-blocked": {"title": "Blocked", "state": "blocked", "worker": {"pane_id": "w1:p4"}},
-        "t-done": {"title": "Done", "state": "validated", "worker": {"pane_id": "w1:p5", "status": "closed"}},
+        "t-done": {
+            "title": "Done",
+            "state": "validated",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "worker": {"pane_id": "w1:p5", "status": "closed"},
+        },
         "t-fail": {"title": "Fail", "state": "failed"},
         "t-plan": {"title": "Plan", "state": "planned"},
     }
@@ -210,6 +213,8 @@ def make_world(tmp_path: Path, setenv):
     tdir.mkdir(parents=True)
     (tdir / "result.md").write_text("# Result\nok")
     (tdir / "review.json").write_text(json.dumps({"verdict": "PASS"}))
+    (pdir / "alpha" / "tasks" / "t-done").mkdir()
+    (pdir / "alpha" / "tasks" / "t-done" / "status.json").write_text(json.dumps({"headline": "Built it"}))
     (pdir / "alpha" / "tasks" / "t-blocked").mkdir()
     (pdir / "alpha" / "tasks" / "t-blocked" / "status.json").write_text(json.dumps({"headline": "Which DB?"}))
     claude = tmp_path / "claude" / "projects" / "-home-x-coord-alpha"

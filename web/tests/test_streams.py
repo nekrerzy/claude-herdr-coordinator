@@ -95,3 +95,15 @@ def test_term_poll_mode(server):
 def test_term_for_an_unknown_pane_is_refused(server, herdr):
     r, body = server.client.get("/api/term?pane=w9:p1")
     assert r.status == 403 and "registry" in body["error"]
+
+
+def test_term_poll_ends_when_the_pane_closes(server, herdr):
+    import threading
+
+    def close_later():
+        time.sleep(0.5)
+        herdr.panes.pop("w1:p1")
+
+    threading.Thread(target=close_later, daemon=True).start()
+    events = sse(server, "/api/term?pane=w1:p1&mode=poll", want=3)
+    assert events[-1][0] == "end" and "pane_not_found" in events[-1][1]["reason"]

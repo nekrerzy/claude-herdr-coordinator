@@ -352,6 +352,11 @@ class Handler(BaseHTTPRequestHandler):
             self._stream_poll(pane)
         except (BrokenPipeError, ConnectionResetError):
             return
+        except HerdrError as e:  # the pane closed, or Herdr went away
+            try:
+                self._sse("end", {"reason": str(e)})
+            except OSError:
+                pass
 
     def _stream_observe(self, pane: str, cols: int, rows: int) -> bool:
         """Relay `herdr terminal session observe` (JSON lines of base64 VT bytes, unwrapped). False: fall back."""

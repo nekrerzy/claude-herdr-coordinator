@@ -69,7 +69,7 @@ def test_stream_show_and_status_are_read_only_commands(app, world):
     assert "## Next" in app.stream_show("alpha", "web")
     app.status_rows("alpha")
     argvs = only(world.calls())
-    assert argvs == [["stream", "show", "web"], ["status", "--json", "--no-sync", "--finished"]]
+    assert argvs == [["stream", "show", "web"], ["status", "--json", "--no-sync"]]
     with pytest.raises(Refused):
         app.stream_show("alpha", "../x")
 
@@ -206,6 +206,7 @@ def test_project_view(app, world):
     reg_path.write_text(json.dumps(reg))
     done = {w["task"]: w for w in app.workers("alpha", app.panes())}["t-done"]
     assert done["state"] == "validated" and done["pane"] is None and done["headline"] == "Built it"
+    assert done["model"] == "opus-5-5" and done["ctx"] is None
     assert v["streams"][0]["name"] == "web" and v["streams"][0]["next"] == "Build v1"
     assert v["streams"][0]["state"] == "Spike validated"
 
