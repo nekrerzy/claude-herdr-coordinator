@@ -230,7 +230,7 @@ dialog.console {margin:0; inset:auto 0 0; width:100%; max-width:100%; height:min
 .toast {position:fixed; inset:auto var(--outer) 16px auto; margin:0; font-size:.9375rem; display:none; align-items:center; gap:12px; color:#fff; background:var(--term); padding:10px 14px; border-radius:5px; line-height:1.4; border:1px solid var(--edge); max-width:min(560px,calc(100vw - 24px)); box-shadow:var(--shadow)}
 .toast:popover-open {display:flex}
 .toast.error {background:var(--danger); color:var(--on-action)}
-.toast .btn {color:inherit; border-color:currentColor; background:transparent; min-height:32px; padding:4px 10px}
+.toast .btn {color:inherit; border-color:currentColor; background:transparent; min-height:40px; padding:4px 12px}
 
 @media (min-width:940px) {
   dialog.drawer,dialog.console {inset:auto var(--outer) var(--gap) auto; margin:0; max-width:calc(100vw - var(--outer) * 2 - var(--rail)); border:1px solid var(--edge); border-radius:6px}

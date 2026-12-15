@@ -79,6 +79,10 @@
 .page {width:100%; max-width:var(--limit); margin:0 auto; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap)}
 .page:focus {outline:none}
 .page-title {display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap}
+/* The project's loading / error line: its own full-width row under the title, at every width */
+.page-status {grid-column:1/-1; padding:10px 14px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--body)}
+.page-status.error {border-color:var(--danger); background:var(--negative); color:var(--danger)}
+.page-status[hidden] {display:none}
 .page-title .context {font-size:.875rem; color:var(--dim); margin-bottom:2px}
 .page-title h1 {line-height:1.22; font-weight:700; letter-spacing:-.025em; font-size:1.875rem}
 .page-title .btn {gap:10px}
@@ -103,6 +107,13 @@
   .project-view>#needs {grid-column:1/11; grid-row:2}
   .project-view>.conversation-row {grid-column:1/11; grid-row:3; align-self:stretch}
   .project-view.chat-open>.conversation-row {grid-row:2/4}
+  /* with the status line showing, it takes row 2 and everything below moves down one row */
+  .project-view>.page-status {grid-row:2}
+  .project-view:has(>.page-status:not([hidden])) {grid-template-rows:auto auto auto 1fr}
+  .project-view:has(>.page-status:not([hidden]))>#needs {grid-row:3}
+  .project-view:has(>.page-status:not([hidden]))>.conversation-row {grid-row:4}
+  .project-view.chat-open:has(>.page-status:not([hidden]))>.conversation-row {grid-row:3/5}
+  .project-view:has(>.page-status:not([hidden]))>.side-feed {grid-row:3/5}
   .side-feed {display:grid; gap:var(--gap); grid-column:11/-1; grid-row:2/4; position:sticky; top:calc(var(--bar) + var(--gap)); align-self:start; min-width:0; max-height:calc(100dvh - var(--bar) - var(--gap) * 2); overflow:auto; scrollbar-width:thin; border-radius:6px}
   .side-feed:focus-visible {outline-offset:-2px}
 }

@@ -5,6 +5,8 @@ ledger decision, and the vendored fonts behind the same login."""
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 from fakes import jl
 
@@ -133,3 +135,32 @@ def test_new_project_fields_are_on_the_project_endpoint(server, world):
     assert v["streams"][0]["decision"] == "A"
     r, o = server.client.get("/api/overview")
     assert r.status == 200 and o["projects"][0]["running"] == 1 and "attention" in o["projects"][0]
+
+
+CSS = Path(__file__).resolve().parents[1] / "coord_web" / "static" / "css"
+
+
+def test_no_button_rule_lowers_the_40px_target():
+    """Accessibility: no stylesheet rule for buttons sets a min-height (or height) under 40 px."""
+    bad = []
+    for sheet in CSS.glob("*.css"):
+        text = re.sub(r"/\*.*?\*/", "", sheet.read_text(), flags=re.S)
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
+            # only rules that style the button itself (not an icon inside it)
+            targets = [re.split(r"[\s>+~]+", part.strip())[-1] for part in selector.split(",")]
+            if not any(re.search(r"\.btn\b|^button\b", t) for t in targets):
+                continue
+            for prop, px in re.findall(r"(?<![-\w])(min-height|height)\s*:\s*(\d+)px", body):
+                if int(px) < 40:
+                    bad.append(f"{sheet.name}: {selector.strip()} {prop}:{px}px")
+    assert not bad, bad
+
+
+def test_project_status_line_has_a_full_width_row_at_every_width():
+    layout = (CSS / "layout.css").read_text()
+    assert re.search(r"\.page-status \{grid-column:1/-1", layout)
+    wide = layout[layout.index("@media (min-width:1440px) {") :]
+    wide = wide[: wide.index("\n}")]
+    assert ".project-view>.page-status {grid-row:2}" in wide
+    for part in ("#needs {grid-row:3}", ".conversation-row {grid-row:4}", ".side-feed {grid-row:3/5}"):
+        assert part in wide

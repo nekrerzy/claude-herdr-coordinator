@@ -135,8 +135,8 @@ export function pageProject(main, name, view) {
     h("section", { class: "panel events", "aria-label": "Recent project events" },
       h("header", { class: "heading" }, h("h2", {}, "Recent events"), h("span", { class: "meta" }, name)), eventsList));
 
-  const status = h("p", { class: "meta", role: "status" }, "Loading the project…");
-  main.replaceChildren(title, compact, status, needsSection, convo, feed);
+  const status = h("p", { class: "page-status", role: "status" }, "Loading the project…");
+  main.replaceChildren(title, status, compact, needsSection, convo, feed);
 
   // ---------------------------------------------------------------- drawing
   function rowFor(r) {
@@ -444,7 +444,7 @@ export function pageProject(main, name, view) {
     let next;
     try { next = await api(`/api/project/${enc(name)}`); } catch (e) {
       status.hidden = false;
-      status.className = "error";
+      status.className = "page-status error";
       status.replaceChildren(v ? `Refresh failed (${e.message}); showing the last loaded state. ` : `Could not load ${name}: ${e.message} `,
         h("button", { type: "button", class: "btn text", onclick: () => refresh() }, "Retry"));
       if (e.status === 404) status.replaceChildren(`No project named ${name}. `, h("a", { href: "#/" }, "Open another project"));

@@ -89,14 +89,28 @@ export function dialogScreen(pane) {
 
 export function screenPre(state, last = 14) {
   const pre = h("pre", { class: "screen", tabindex: "0", "aria-label": "Dialog on screen" });
-  if (state.error) pre.textContent = `Dialog unavailable: ${state.error}`;
-  else if (!state.lines) pre.textContent = "Reading the dialog…";
-  else pre.textContent = state.lines.slice(-last).join("\n") || "(empty screen)";
+  fillScreen(pre, state, last);
+  return pre;
+}
+
+// Puts the dialog's screen into `pre` only when its text changed. A first fill scrolls to the selected option; a
+// later change keeps the reader's scroll position.
+export function fillScreen(pre, state, last = 14) {
+  let text;
+  if (state.error) text = `Dialog unavailable: ${state.error}`;
+  else if (!state.lines) text = "Reading the dialog…";
+  else text = state.lines.slice(-last).join("\n") || "(empty screen)";
+  if (pre.textContent === text) return false;
+  const first = !pre.dataset.filled && !!state.lines;
+  const top = pre.scrollTop;
+  pre.textContent = text;
+  if (state.lines) pre.dataset.filled = "1";
   requestAnimationFrame(() => {
-    const at = (state.lines || []).slice(-last).findIndex((l) => /^\s*[❯>]/.test(l));
+    if (!first) { pre.scrollTop = top; return; }
+    const at = state.lines.slice(-last).findIndex((l) => /^\s*[❯>]/.test(l));
     pre.scrollTop = at >= 0 ? Math.max(0, at * 20 - pre.clientHeight / 2) : pre.scrollHeight;
   });
-  return pre;
+  return true;
 }
 
 // One button per option the server recognised, in its order. `compact` (the worker detail) shows the label up to its
@@ -106,7 +120,7 @@ export function optionButtons(state, compact = false) {
     const full = `${o.n}. ${o.label}`;
     const short = compact ? `${o.n}. ${o.label.split(/,| \(/)[0]}` : `${o.n}. ${o.label.length > 60 ? o.label.slice(0, 57) + "…" : o.label}`;
     return h("button", {
-      type: "button", class: `${i === 0 ? "btn primary" : "btn"}${compact ? " option" : ""}`, title: `Answer: ${full}`,
+      type: "button", class: `${i === 0 ? "btn primary" : "btn"}${compact ? " option" : ""}`, title: `Answer: ${full}`, "data-option": String(o.n),
       "aria-label": short === full ? null : `Answer ${full}`,
       disabled: state.sent === o.n, onclick: (e) => state.answer(o, e.currentTarget),
     }, short);
@@ -125,25 +139,33 @@ export function keyButtons(state, pane) {
 export function openApproval(project, d) {
   const state = dialogScreen(d.pane);
   const coord = d.role === "coordinator";
+  const pre = screenPre(state, 200);
+  const note = h("p", { class: "meta", hidden: true }, "No numbered choices recognised: use the keys or the terminal.");
+  // The body is built once; each poll only changes what changed, so focus and scroll stay where the user left them.
   const dlg = openDialog({
     title: coord ? "Coordinator dialog" : "Approval required",
-    body: [], foot: [],
+    body: [h("dl", { class: "kv" }, h("dt", {}, "Project"), h("dd", {}, project), h("dt", {}, "Requested by"),
+      h("dd", { class: "mono" }, coord ? "coordinator" : d.task), h("dt", {}, "Pane"), h("dd", { class: "mono" }, d.pane)),
+    pre, note, keyButtons(state, d.pane)],
+    foot: [],
   });
+  dlg.foot.classList.add("options");
+  let footSig = null;
   const draw = () => {
-    dlg.setBody(
-      h("dl", { class: "kv" }, h("dt", {}, "Project"), h("dd", {}, project), h("dt", {}, "Requested by"), h("dd", { class: "mono" }, coord ? "coordinator" : d.task),
-        h("dt", {}, "Pane"), h("dd", { class: "mono" }, d.pane)),
-      screenPre(state, 200),
-      state.lines && !state.options.length && !state.error ? h("p", { class: "meta" }, "No numbered choices recognised: use the keys or the terminal.") : null,
-      keyButtons(state, d.pane));
+    fillScreen(pre, state, 200);
+    note.hidden = !(state.lines && !state.options.length && !state.error);
+    const sig = JSON.stringify([state.options, state.sent]);
+    if (sig === footSig) return;
+    footSig = sig;
+    const focused = dlg.foot.contains(document.activeElement) ? document.activeElement.dataset.option : null;
     dlg.setFoot(...optionButtons(state), state.sent ? h("span", { class: "feedback", role: "status" }, `Option ${state.sent} sent`) : null);
-    dlg.foot.classList.add("options");
+    if (focused) (dlg.foot.querySelector(`[data-option="${CSS.escape(focused)}"]`) || dlg.el.querySelector(".overlay-head .btn")).focus();
   };
   state.listeners.add(draw);
   draw();
   state.refresh();
   const t = setInterval(state.refresh, 3000);
-  dlg.el.addEventListener("close", () => clearInterval(t));
+  dlg.el.addEventListener("close", () => { clearInterval(t); state.listeners.delete(draw); });
 }
 
 // ---------------------------------------------------------------- failed / blocked task, todo
@@ -264,19 +286,28 @@ export function openLedger(project, stream) {
 // ---------------------------------------------------------------- terminals
 export function terminalRecords(panes, onPick) {
   if (!panes.length) return [h("p", { class: "meta" }, "No coordinator or worker panes in any registry.")];
-  return panes.map((p) => h("button", { type: "button", class: "record", onclick: () => onPick(p.pane) },
+  return panes.map((p) => h("button", { type: "button", class: "record", "data-pane": p.pane, onclick: () => onPick(p.pane) },
     h("span", {}, h("b", {}, `${p.project} / ${p.role === "coordinator" ? "coordinator" : p.task}`), h("br"), h("span", { class: "meta mono" }, p.pane)),
     h("span", { class: "row meta" }, p.live ? (p.status || "no agent") : "pane gone", icon("right"))));
 }
 
 export function openTerminals() {
   const dlg = openDialog({ kind: "modal wide", title: "Terminals", sub: "Coordinator and worker panes", body: [h("p", { class: "meta" }, "Loading panes…")] });
-  let alive = true;
+  let alive = true, sig = null;
+  // Redraw only when the list changed, then put focus back on the same pane's row and keep the scroll position.
   const load = async () => {
+    let next;
     try {
       const { panes } = await api("/api/panes");
-      if (alive) dlg.setBody(h("div", {}, terminalRecords(panes, (pane) => openTerminal(pane))));
-    } catch (e) { if (alive) dlg.setBody(h("p", { class: "error" }, e.message)); }
+      next = [JSON.stringify(panes), () => h("div", {}, terminalRecords(panes, (pane) => openTerminal(pane)))];
+    } catch (e) { next = [`error:${e.message}`, () => h("p", { class: "error" }, e.message)]; }
+    if (!alive || next[0] === sig) return;
+    sig = next[0];
+    const focused = dlg.body.contains(document.activeElement) ? document.activeElement.dataset.pane : null;
+    const top = [dlg.body.scrollTop, dlg.el.scrollTop]; // the body scrolls, or the dialog on short screens
+    dlg.setBody(next[1]());
+    [dlg.body.scrollTop, dlg.el.scrollTop] = top;
+    if (focused) (dlg.body.querySelector(`[data-pane="${CSS.escape(focused)}"]`) || dlg.el.querySelector(".overlay-head .btn")).focus();
   };
   load();
   const t = setInterval(load, 5000);
